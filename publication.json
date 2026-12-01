@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-08-17T16:42:04.567854+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:45:49.903365+00:00",
+    "coverArtUpdatedAt": "2026-12-01T21:00:02.288704+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:45:49.893062+00:00",
+      "deployedAt": "2026-12-01T21:00:02.276397+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Use row and column clues to fill a grid and reveal hidden pixel pictures in nonogram puzzles.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:45:50.121Z",
-  "sourceCommit": "b409ea8d0e916b2b4c9311fd56f68e2054144262",
-  "bytesReceived": 2209599,
-  "archiveSha256": "137cd931458473160c12166efb40b47b205156cde34914e762a77a76e5eb4752",
+  "publishedAt": "2026-12-01T21:00:02.497Z",
+  "sourceCommit": "696f006981e2163f2023707c1ad121b7154722fd",
+  "bytesReceived": 2208356,
+  "archiveSha256": "2fb0524ce81dc21a4c13e8931526fadc63a8238c7ff2435f6f9859cafd7ea54c",
   "indexSha256": "2cd7d4abf2080a54c0a2a81e1d1c8191341d1be0c82f9afdd2f94bef67905acd",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2209599,
+    "bytesReceived": 2208356,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
