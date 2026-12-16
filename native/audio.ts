@@ -22,6 +22,7 @@ const SAMPLE_MAP: Record<string, string[]> = {
   focus: ["ui-hover"],
   fill: ["cell-fill", "drag-start", "drag-sweep"],
   mark: ["cell-cross"],
+  dot: ["ui-click"],
   clear: ["board-reset"],
   error: ["ui-error"],
   line: ["clue-complete", "row-complete", "column-complete", "tutorial-step"],

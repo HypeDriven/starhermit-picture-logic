@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { THEMES, PRACTICE_PRESETS, challengeSpecs, LESSONS, JOURNEY_STAGES } from '../js/content.js';
 import { ACHIEVEMENTS } from '../js/progress.js';
+import { POSTCARDS, COLOR_NAMES } from '../js/postcards.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const US = JSON.parse(readFileSync(join(ROOT, 'assets/strings.json'), 'utf8'))['en-US'];
@@ -37,6 +38,8 @@ export function contentKeys() {
   for (const l of LESSONS) { add(l.name); add(l.goal); for (const s of l.steps) add(s.text); }
   for (const s of JOURNEY_STAGES) add(s.intro);
   for (const a of ACHIEVEMENTS) { add(a.name); add(a.desc); }
+  for (const p of POSTCARDS) { add(p.name); add(p.caption); }
+  for (const n of COLOR_NAMES) add(n);
   for (const k of Object.keys(EN)) add(k);
   return keys;
 }

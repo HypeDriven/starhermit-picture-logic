@@ -9,7 +9,7 @@ import { openLocalizedOptions as __l10nOptions } from "./l10n/menu.ts";
 // Mark segment, Hint, Undo and Reset camera; the countdown; the lesson
 // banner; the toasts), the board overlay the old page laid over the
 // projected 3D cells (the run clues beside each row and above each column,
-// done lines struck through and the cursor's lines highlighted, the crosses,
+// finished runs struck through and the cursor's lines highlighted, the crosses,
 // the cell cursor and hover, and each cell as a named target: screen
 // readers and play scripts find "Row 1, column 2, unknown"), the pause sheet,
 // the "Preparing…" sheet while a board is generated, and every full-page
@@ -29,7 +29,7 @@ import { openLocalizedOptions as __l10nOptions } from "./l10n/menu.ts";
 // Mark segment, Hint, Undo and Reset camera; the countdown; the lesson
 // banner; the toasts), the board overlay the old page laid over the
 // projected 3D cells (the run clues beside each row and above each column,
-// done lines struck through and the cursor's lines highlighted, the crosses,
+// finished runs struck through and the cursor's lines highlighted, the crosses,
 // the cell cursor and hover, and each cell as a named target: screen
 // readers and play scripts find "Row 1, column 2, unknown"), the pause sheet,
 // the "Preparing…" sheet while a board is generated, and every full-page
@@ -46,15 +46,15 @@ import { frame } from "starhermit:engine";
 import { bindings, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { CELL, Content, Progress, Rules, formatMs, overlayLayout, type State } from "./game.ts";
+import { CELL, COLOR_HEX, COLOR_NAMES, Content, POSTCARDS, Progress, Rules, formatMs, overlayLayout, type Spec, type State } from "./game.ts";
 import { N, S, T, num, puzzleName } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
-  BUILD_VERSION, ack, app, back, cellLabel, copyInvite, currentLook, failText, field, fresh, hint, hudRects,
+  BUILD_VERSION, builtIsUnique, ack, app, back, cellLabel, copyInvite, currentLook, failText, field, fresh, hint, hudRects,
   inputMode, later, leaderboardLine, leaveToTitle, openScreen, openSettings, resetCamera, resetLessons, restartSession, resultsNext,
   resumeSnapshot, sessionLabel, setInputMode, signIn, startChallenge, startCustomPractice, startDaily, startJourney, startLesson,
-  startPractice, todayKey, togglePause, undo,
+  setColor, startBuilt, startPostcard, startPractice, toast, todayKey, zoomAtCursor, togglePause, undo, redo, lockBoard, revertToLock,
 } from "./main.ts";
 import { token } from "./style.ts";
 
@@ -181,9 +181,24 @@ function hudItem(it: HudItem, compact: boolean, width?: number): void {
     ui.style(__l10nStyle(it.cls), __l10nStyle(it.clip === null ? {} : { width: it.clip, text: { overflow: "ellipsis" } })).id(`${it.id}-v`).label(it.v);
   }, { style: compact ? "hud-item-compact" : "hud-item", spacing: 0, ...(width ? { width } : {}) });
 }
-interface TrayBtn { id: string; text: string; name: string; act: () => void; disabled: boolean }
+interface TrayBtn { id: string; text: string; name: string; act: () => void; disabled: boolean; content?: () => void; selected?: boolean; style?: string }
 function canUndo(): boolean { const s = app.session; return !!s && s.state.constraints.allowUndo && s.undoStack.length > 0 && s.state.status === "active"; }
+function canRedo(): boolean { const s = app.session; return !!s && s.state.constraints.allowUndo && (s.redoStack?.length ?? 0) > 0 && s.state.status === "active"; }
+function canLock(): boolean { const s = app.session; return !!s && s.state.constraints.allowUndo && s.state.status === "active"; }
+function canRevert(): boolean { const s = app.session; return !!s && canLock() && !!s.lockGrid; }
 function canHint(): boolean { const s = app.session; return !!s && s.state.constraints.allowHints && s.state.status === "active"; }
+/** The palette buttons of a colored board: a colored disc each, the chosen one selected. */
+function swatches(): TrayBtn[] {
+  const st = app.session?.state;
+  if (!st?.colors) return [];
+  const used = [...new Set(st.colors.filter((x) => x > 0))].sort();
+  return used.map((n) => ({
+    id: `color-${n}`, text: T(COLOR_NAMES[n] ?? ""), name: T(COLOR_NAMES[n] ?? ""), act: () => setColor(n), disabled: false, selected: app.color === n, style: "seg-btn",
+    content: () => { ui.widget("", { role: "none", size: { width: 22, height: 22 }, draw: (r: ui.Rect) => {
+      draw.roundRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, (r.width - 4) / 2, COLOR_HEX[n] ?? "#ffffff");
+    } }); },
+  }));
+}
 function playScreen(L: Layout): void {
   const sess = app.session!;
   const s = sess.state;
@@ -277,12 +292,17 @@ function playScreen(L: Layout): void {
   const items: TrayBtn[] = [
     { id: "btn-hint", text: T("💡 Hint"), name: T("Hint"), act: hint, disabled: !live || !canHint() },
     { id: "btn-undo", text: T("↩ Undo"), name: T("Undo"), act: undo, disabled: !live || !canUndo() },
+    { id: "btn-redo", text: T("↪ Redo"), name: T("Redo"), act: redo, disabled: !live || !canRedo() },
+    { id: "btn-lock", text: T("🔒 Lock"), name: T("Lock"), act: lockBoard, disabled: !live || !canLock() },
+    { id: "btn-revert", text: T("⤺ Revert"), name: T("Revert to lock"), act: revertToLock, disabled: !live || !canRevert() },
     { id: "btn-camera", text: "◎", name: T("Reset camera"), act: resetCamera, disabled: !app.session },
+    ...swatches(),
   ];
   const seg = (vertical: boolean, w?: number): void => {
     const build = (): void => {
       button({ id: "mode-fill", text: T("▮ Fill"), name: T("Fill"), style: "seg-btn", selected: mode === "fill", act: () => setInputMode("fill"), ...(w ? { width: w } : {}) });
       button({ id: "mode-mark", text: T("✕ Mark"), name: T("Mark"), style: "seg-btn", selected: mode === "mark", act: () => setInputMode("mark"), ...(w ? { width: w } : {}) });
+      button({ id: "mode-dot", text: T("• Dot"), name: T("Dot"), style: "seg-btn", selected: mode === "dot", act: () => setInputMode("dot"), ...(w ? { width: w } : {}) });
     };
     if (vertical) ui.column("tray-seg", build, { style: "seg", spacing: 0, role: "radiogroup", clip: true });
     else ui.row("tray-seg", build, { style: "seg", spacing: 0, role: "radiogroup", clip: true });
@@ -313,7 +333,9 @@ function playScreen(L: Layout): void {
       if (fits) ui.row("tray-row", list, { spacing: 8, align: "center", padding: { top: 10, bottom: 10, start: 12, end: 12 } });
       else ui.column("tray-wrap", () => {
         ui.row("tray-r0", () => { seg(false); button(items[0]!); }, { spacing: 8, align: "center" });
-        ui.row("tray-r1", () => { button(items[1]!); button(items[2]!); }, { spacing: 8, align: "center" });
+        ui.row("tray-r1", () => { button(items[1]!); button(items[2]!); button(items[5]!); }, { spacing: 8, align: "center" });
+        ui.row("tray-r2", () => { button(items[3]!); button(items[4]!); }, { spacing: 8, align: "center" });
+        if (items.length > 6) ui.row("tray-r3", () => { for (const b of items.slice(6)) button(b); }, { spacing: 8, align: "center" });
       }, { spacing: 8, align: "center", padding: { top: 10, bottom: 10, start: 12, end: 12 } });
     });
     lastSize.set("tray", tray);
@@ -374,12 +396,20 @@ function rightRail(w: number, live: boolean): void {
     ui.row("rail-seg", () => {
       button({ id: "rail-mode-fill", text: T("Fill"), style: "seg-btn", selected: mode === "fill", act: () => setInputMode("fill") });
       button({ id: "rail-mode-mark", text: T("Mark ✕"), style: "seg-btn", selected: mode === "mark", act: () => setInputMode("mark") });
+      button({ id: "rail-mode-dot", text: T("Dot •"), style: "seg-btn", selected: mode === "dot", act: () => setInputMode("dot") });
     }, { spacing: 4, role: "radiogroup" });
   }, { style: "rail-card", width: w, spacing: 8 });
   ui.column("rail-actions", () => {
     para(T("Actions"), w - 34, "card-h3");
     button({ id: "rail-hint", text: T("💡 Hint"), name: T("Hint"), act: hint, disabled: !live || !canHint(), width: w - 34 });
     button({ id: "rail-undo", text: T("↩ Undo"), name: T("Undo"), act: undo, disabled: !live || !canUndo(), width: w - 34 });
+    button({ id: "rail-redo", text: T("↪ Redo"), name: T("Redo"), act: redo, disabled: !live || !canRedo(), width: w - 34 });
+    button({ id: "rail-lock", text: T("🔒 Lock"), name: T("Lock"), act: lockBoard, disabled: !live || !canLock(), width: w - 34 });
+    button({ id: "rail-revert", text: T("⤺ Revert to lock"), name: T("Revert to lock"), act: revertToLock, disabled: !live || !canRevert(), width: w - 34 });
+    ui.row("rail-zoom", () => {
+      button({ id: "rail-zoom-out", text: T("－"), name: T("Zoom out"), act: () => zoomAtCursor(1 / 1.4), disabled: !live || render.zoomLevel() <= 1 });
+      button({ id: "rail-zoom-in", text: T("＋"), name: T("Zoom in"), act: () => zoomAtCursor(1.4), disabled: !live || render.zoomLevel() >= render.MAX_ZOOM });
+    }, { spacing: 6 });
     button({ id: "rail-camera", text: T("◎ Reset camera"), name: T("Reset camera"), act: resetCamera, width: w - 34 });
   }, { style: "rail-card", width: w, spacing: 6 });
 }
@@ -402,14 +432,6 @@ function clueLeftPx(L: Layout, s: State): number {
   const nr = Math.max(1, ...s.rowClues.map((x) => x.length));
   return nr * 1.15 * clueFont + (nr - 1) * 4 * L.sc + 6 * L.sc + 4 * L.sc;
 }
-const lineDone = (s: State, isRow: boolean, i: number): boolean => {
-  const n = isRow ? s.cols : s.rows;
-  for (let k = 0; k < n; k++) {
-    const idx = isRow ? i * s.cols + k : k * s.cols + i;
-    if (s.solution[idx] === 1 && s.grid[idx] !== CELL.FILLED) return false;
-  }
-  return true;
-};
 function boardOverlay(L: Layout, s: State): void {
   const proj = render.projectCells();
   if (!proj || proj.rows !== s.rows || proj.cols !== s.cols) return;
@@ -425,15 +447,27 @@ function boardOverlay(L: Layout, s: State): void {
   const ink = token("ink"), accent = token("accent"), focus = token("focus"), marked = token("marked"), filled = token("filled");
   const shadow = hc ? undefined : { color: "#000000cc", x: 0, y: Math.max(1, sc) };
   const active = !app.paused && app.phase !== "results";
+  // Zoomed in, the clue bars stay on the playfield's edges (the pinned bars) and cells under them are not drawn.
+  const zoomed = render.zoomLevel() > 1.02 && platform.options.pinClues;
+  const nrowClue = Math.max(1, ...s.rowClues.map((x) => x.length)), ncolClue = Math.max(1, ...s.colClues.map((x) => x.length));
+  const pinX = zoomed ? nrowClue * 1.15 * font + (nrowClue - 1) * 4 * sc + 10 * sc : 0;
+  const pinY = zoomed ? ncolClue * (font * 1.2 + 4 * sc) + 6 * sc : 0;
+  const inView = (q: { left: number; top: number; width: number; height: number }): boolean => {
+    if (render.zoomLevel() <= 1.02) return true;
+    return q.left >= pinX && q.top >= pinY && q.left + q.width <= field.width + 1 && q.top + q.height <= field.height + 1;
+  };
   paint("board-overlay", field.x, field.y, field.width, field.height, () => {
     // Cells: hover wash, filled outline, the cross, the cursor.
     for (let r = 0; r < s.rows; r++) {
       for (let c = 0; c < s.cols; c++) {
         const q = lay.cells[r * s.cols + c]!;
+        if (!inView(q)) continue;
         const v = s.grid[r * s.cols + c];
         if (hv && hv.r === r && hv.c === c && active) draw.roundRect(q.left, q.top, q.width, q.height, 4, "#ffffff14");
         if (v === CELL.FILLED) draw.strokeRoundRect(q.left, q.top, q.width, q.height, 4, filled + (hc ? "" : "99"), hc ? 2 : 1);
-        else if (v === CELL.MARKED) {
+        else if (v === CELL.DOT) {
+          draw.text("•", q.left + q.width / 2, q.top + q.height / 2 - markFont * 0.62, __l10nDrawOptions({ size: markFont * 1.2, color: accent, align: "center", weight: "800", ...(shadow ? { shadow } : {}) }));
+        } else if (v === CELL.MARKED) {
           draw.text("✕", q.left + q.width / 2, q.top + q.height / 2 - markFont * 0.62, __l10nDrawOptions({ size: markFont, color: marked, align: "center", weight: "800", ...(shadow ? { shadow } : {}) }));
         }
         if (cur.r === r && cur.c === c && active) draw.strokeRoundRect(q.left, q.top, q.width, q.height, 4, focus, 2);
@@ -448,30 +482,58 @@ function boardOverlay(L: Layout, s: State): void {
       }
     };
     const cw = 1.15 * font, gap = 4 * sc;
+    if (zoomed) {
+      const back = token("panel") + "ee";
+      draw.rect(0, 0, pinX, field.height, back);
+      draw.rect(0, 0, field.width, pinY, back);
+    }
     for (let r = 0; r < s.rows; r++) {
-      const q = lay.rowClues[r]!;
+      const q = { ...lay.rowClues[r]! };
+      if (zoomed) {
+        const cell = lay.cells[r * s.cols]!;
+        if (cell.top < pinY || cell.top + cell.height > field.height + 1) continue;
+        q.width = pinX; q.left = 0;
+      }
       const clues = s.rowClues[r]!.length ? s.rowClues[r]! : [0];
-      const done = lineDone(s, true, r);
-      const color = done ? accent + "8c" : r === cur.r && active ? focus : ink;
+      const completed = Rules.completedClues(s, true, r);
+      const rcol = s.colors ? Rules.runColors(s, true, r) : [];
+      const color = r === cur.r && active ? focus : ink;
       let x = q.left + q.width - 6 * sc - cw / 2;
       const top = q.top + q.height / 2 - font * 0.6;
-      for (let k = clues.length - 1; k >= 0; k--) { clue(clues[k]!, x, top, color, done); x -= cw + gap; }
+      for (let k = clues.length - 1; k >= 0; k--) {
+        const done = completed[k] ?? true;
+        const rc = s.colors ? COLOR_HEX[rcol[k] ?? 0] : undefined;
+        clue(clues[k]!, x, top, done ? (rc ?? accent) + "8c" : (rc ?? color), done);
+        x -= cw + gap;
+      }
     }
     for (let c = 0; c < s.cols; c++) {
-      const q = lay.colClues[c]!;
+      const q = { ...lay.colClues[c]! };
+      if (zoomed) {
+        const cell = lay.cells[c]!;
+        if (cell.left < pinX || cell.left + cell.width > field.width + 1) continue;
+        q.top = 0; q.height = pinY;
+      }
       const clues = s.colClues[c]!.length ? s.colClues[c]! : [0];
-      const done = lineDone(s, false, c);
-      const color = done ? accent + "8c" : c === cur.c && active ? focus : ink;
+      const completed = Rules.completedClues(s, false, c);
+      const ccol = s.colors ? Rules.runColors(s, false, c) : [];
+      const color = c === cur.c && active ? focus : ink;
       const lineH = font * 1.2 + gap;
       let top = q.top + q.height - 4 * sc - font * 1.2;
-      for (let k = clues.length - 1; k >= 0; k--) { clue(clues[k]!, q.left + q.width / 2, top, color, done); top -= lineH; }
+      for (let k = clues.length - 1; k >= 0; k--) {
+        const done = completed[k] ?? true;
+        const cc = s.colors ? COLOR_HEX[ccol[k] ?? 0] : undefined;
+        clue(clues[k]!, q.left + q.width / 2, top, done ? (cc ?? accent) + "8c" : (cc ?? color), done);
+        top -= lineH;
+      }
     }
   });
   // Each cell as a named target (the old cell buttons' accessible names).
-  if (!app.paused && app.phase !== "results") {
+  if (!app.paused && app.phase !== "results" && (s.rows * s.cols <= 900 || render.zoomLevel() > 1.02)) {
     for (let r = 0; r < s.rows; r++) {
       for (let c = 0; c < s.cols; c++) {
         const q = lay.cells[r * s.cols + c]!;
+        if (!inView(q)) continue;
         ui.target(cellLabel(s, r, c), { x: q.left, y: q.top, width: q.width, height: q.height }, { role: "button" });
       }
     }
@@ -568,10 +630,10 @@ function contentWidth(name: string): number {
 }
 const TITLES: Record<string, string> = {
   modes: N("Choose a mode"), journey: N("Journey"), practice: N("Practice"), challenge: N("Challenges"), learn: N("Learn"),
-  scores: N("Score Chase"), help: N("How to play"), settings: N("Settings"),
+  scores: N("Score Chase"), postcards: N("Postcards"), builder: N("Build a picture"), gallery: N("Gallery"), help: N("How to play"), settings: N("Settings"),
 };
 function topbar(name: string, L: Layout): void {
-  const backTo = name === "journey" || name === "practice" || name === "challenge" || name === "learn" ? T("← Modes") : T("← Back");
+  const backTo = name === "journey" || name === "practice" || name === "challenge" || name === "learn" || name === "postcards" || name === "builder" ? T("← Modes") : T("← Back");
   const r = ui.place("topbar", { anchor: "top-start", x: 0, y: 0 }, () => {
     ui.row("topbar-row", () => {
       button({ id: "btn-back", text: backTo, style: "btn-ghost", act: () => { ack(); back(); } });
@@ -591,6 +653,9 @@ function buildScreen(name: string, w: number, L: Layout): void {
     case "title": titleScreen(w, L); break;
     case "modes": modesScreen(w); break;
     case "journey": journeyScreen(w); break;
+    case "gallery": galleryScreen(w); break;
+    case "postcards": postcardsScreen(w); break;
+    case "builder": builderScreen(w); break;
     case "practice": practiceScreen(w); break;
     case "challenge": challengeScreen(w); break;
     case "learn": learnScreen(w); break;
@@ -662,6 +727,7 @@ function titleScreen(w: number, L: Layout): void {
   }, { padding: { top: 16 } });
   const links: Btn[] = [
     { id: "btn-settings", text: T("Settings"), style: "btn-ghost", act: () => openSettings(false) },
+    { id: "btn-gallery", text: T("Gallery"), style: "btn-ghost", act: () => openScreen("gallery") },
     { id: "btn-help", text: T("How to play"), style: "btn-ghost", act: () => openScreen("help") },
   ];
   if (platform.inviteLink()) links.push({ id: "btn-invite", text: S("invite"), style: "btn-ghost", act: copyInvite });
@@ -705,6 +771,8 @@ const MODE_INFO = [
   { id: "daily", name: N("Daily Glow"), desc: N("One shared seed per UTC day. No undo."), ranked: true },
   { id: "practice", name: N("Practice"), desc: N("Pick a size, use undo and hints freely."), ranked: false },
   { id: "challenge", name: N("Challenge"), desc: N("Weekly constrained goals: clocks, move budgets, no marks."), ranked: true },
+  { id: "postcards", name: N("Postcards"), desc: N("Four seasonal and two colored pictures that read as postcards when solved."), ranked: false },
+  { id: "builder", name: N("Build a picture"), desc: N("Paint a small picture; the game writes its clues and you solve it."), ranked: false },
   { id: "scores", name: N("Score Chase"), desc: N("Leaderboards, streaks and achievements."), ranked: false },
 ];
 function modesScreen(w: number): void {
@@ -713,25 +781,50 @@ function modesScreen(w: number): void {
     for (const m of MODE_INFO) {
       rowButton(`mode-${m.id}`, T(m.name), T(m.desc), lw, () => {
         if (m.id === "daily") startDaily();
-        else openScreen(m.id as "learn" | "journey" | "practice" | "challenge" | "scores");
+        else openScreen(m.id as "learn" | "journey" | "practice" | "challenge" | "scores" | "postcards" | "builder");
       }, m.ranked ? T("ranked") : undefined, true);
     }
   }, { spacing: 10, width: lw });
 }
+let packPick = -1;
+let sizePick = 0;
+const SIZE_FILTERS: { label: string; test: (s: Spec) => boolean }[] = [
+  { label: N("All sizes"), test: () => true },
+  { label: N("Small"), test: (s) => Math.max(s.rows, s.cols) <= 8 },
+  { label: N("Medium"), test: (s) => Math.max(s.rows, s.cols) >= 9 && Math.max(s.rows, s.cols) <= 12 },
+  { label: N("Large"), test: (s) => Math.max(s.rows, s.cols) >= 13 },
+];
 function journeyScreen(w: number): void {
   const p = platform.save().progress;
-  para(T("Forty authored light-boards. Mastery stages (gold) allow no hints. Earn up to three stars per stage: finish, finish clean, beat par."), w, "dim", "journey-intro");
+  para(T("Forty authored light-boards in five themed packs. Open any picture in an unlocked pack, in any order; finish six of a pack to open the next. Mastery stages (gold) allow no hints. Earn up to three stars per stage: finish, finish clean, beat par."), w, "dim", "journey-intro");
+  const stages = Content.JOURNEY_STAGES;
+  const PK = Progress.PACK_SIZE, packs = Math.ceil(stages.length / PK);
+  // The pack holding the first unfinished open stage is shown first.
+  if (packPick < 0 || !Progress.packUnlocked(p, packPick, stages)) {
+    const first = stages.findIndex((s, i) => !p.journey[s.id]?.completed && Progress.stageOpen(p, i, stages));
+    packPick = Math.floor((first < 0 ? 0 : first) / PK);
+  }
+  const packBtns: Btn[] = [];
+  for (let k = 0; k < packs; k++) {
+    const open = Progress.packUnlocked(p, k, stages), done = stages.slice(k * PK, (k + 1) * PK).filter((s) => p.journey[s.id]?.completed).length;
+    const nm = T(Content.THEMES[k]?.name ?? "");
+    packBtns.push({ id: `pack-${k + 1}`, text: open ? `${nm} ${done}/${PK}` : `🔒 ${nm}`, name: open ? T("Pack {n}: {name}, {done} of {total} finished", { n: k + 1, name: nm, done, total: PK }) : T("Pack {n}: {name}, locked", { n: k + 1, name: nm }),
+      style: "seg-btn", selected: packPick === k, disabled: !open, act: () => { ack(); packPick = k; } });
+  }
+  flow("pack-tabs", packBtns, w, 6, "start");
+  flow("size-filter", SIZE_FILTERS.map((f, i) => ({ id: `size-${i}`, text: T(f.label), style: "seg-btn", selected: sizePick === i, act: () => { ack(); sizePick = i; } })), w, 6, "start");
   const gap = 10, min = 86;
   const cols = Math.max(1, Math.floor((w + gap) / (min + gap)));
   const size = (w - (cols - 1) * gap) / cols;
-  const stages = Content.JOURNEY_STAGES;
+  const list = stages.map((s, i) => ({ s, i })).filter(({ s, i }) => Math.floor(i / PK) === packPick && SIZE_FILTERS[sizePick]!.test(s));
+  if (!list.length) para(T("No pictures of this size in this pack."), w, "dim", "stage-empty");
   ui.column("stage-grid", () => {
-    for (let r = 0; r * cols < stages.length; r++) {
+    for (let r = 0; r * cols < list.length; r++) {
       ui.row(`stage-row-${r}`, () => {
-        for (let i = r * cols; i < Math.min(stages.length, (r + 1) * cols); i++) {
-          const s = stages[i]!;
+        for (let j = r * cols; j < Math.min(list.length, (r + 1) * cols); j++) {
+          const { s, i } = list[j]!;
           const rec = p.journey[s.id];
-          const unlocked = Progress.journeyUnlocked(p, i, stages);
+          const unlocked = Progress.stageOpen(p, i, stages);
           const stars = rec ? "★".repeat(rec.stars) + "☆".repeat(3 - rec.stars) : "☆☆☆";
           const label = T(s.mastery ? (unlocked ? N("Stage {n} (mastery), {rows} by {cols}") : N("Stage {n} (mastery), {rows} by {cols}, locked"))
             : (unlocked ? N("Stage {n}, {rows} by {cols}") : N("Stage {n}, {rows} by {cols}, locked")), { n: i + 1, rows: s.rows, cols: s.cols });
@@ -741,6 +834,7 @@ function journeyScreen(w: number): void {
             content: () => ui.column(`stage-${i + 1}-face`, () => {
               ui.style(__l10nStyle(unlocked ? "stage-n" : "stage-n-locked")).label(String(i + 1));
               ui.style(__l10nStyle("stars")).label(stars);
+              ui.style(__l10nStyle("dim-small")).label(`${s.rows}×${s.cols}`);
             }, { align: "center", spacing: 4 }),
           });
         }
@@ -750,7 +844,7 @@ function journeyScreen(w: number): void {
 }
 let seedDraft = "";
 let sizeIdx = 1;
-const SIZES = [8, 10, 12, 15];
+const SIZES = [8, 10, 12, 15, 20, 25, 30, 40, 50];
 function practiceScreen(w: number): void {
   const lw = Math.min(w, 640);
   para(T("Undo and hints are free here. Nothing affects your ratings. Seeds are shown so every board can be replayed and verified."), lw, "dim", "practice-intro");
@@ -841,6 +935,11 @@ function scoresScreen(w: number): void {
   ui.column("local-h", () => para(T("Local bests"), w, "h2"), { padding: { top: 14 } });
   const local: Row[] = p.leaderboard.slice(0, 15).map((e) => ({ name: e.name || meName, score: e.score, mistakes: e.mistakes, elapsedMs: e.elapsedMs, seed: e.seed ?? "", me: true }));
   boardTable("local-board", local, w, T("Finish any puzzle to post a local best."));
+  const month = key.slice(0, 7), mp = Progress.dailyMonth(p, month);
+  const trophies = Object.keys(p.trophies).sort().reverse();
+  ui.column("trophy-h", () => para(T("Daily trophies"), w, "h2"), { padding: { top: 14 } });
+  para(p.trophies[month] ? T("🏆 {month}: every daily finished — trophy earned.", { month }) : T("{month}: {done} of {total} dailies finished. Finish them all for the month's trophy.", { month, done: mp.done, total: mp.total }), w, "dim-small", "trophy-progress");
+  if (trophies.length) para(trophies.map((m) => `🏆 ${m}`).join("   "), w, "text", "trophy-list");
   ui.column("achv-h", () => para(T("Achievements"), w, "h2"), { padding: { top: 14 } });
   cardGrid("achv-grid", Progress.ACHIEVEMENTS.length, w, 230, 12, (i, cw) => {
     const a = Progress.ACHIEVEMENTS[i]!;
@@ -850,6 +949,80 @@ function scoresScreen(w: number): void {
       para(T(a.desc), cw - 30, "dim-small");
       if (got) para(T("Unlocked {date}", { date: String(got).slice(0, 10) }), cw - 30, "ach-got");
     }, { style: got ? "help-card" : "help-card-off", width: cw, spacing: 6 });
+  });
+}
+/** A solved picture drawn as lit cells on the board's panel colour. */
+function pictureThumb(id: string, solution: string, rows: number, cols: number, size: number): void {
+  ui.widget("", {
+    role: "none", size: { width: size, height: size },
+    draw: (r) => {
+      const side = Math.min(r.width, r.height), c = side / Math.max(rows, cols);
+      const x0 = r.x + (r.width - c * cols) / 2, y0 = r.y + (r.height - c * rows) / 2;
+      draw.roundRect(x0 - 3, y0 - 3, c * cols + 6, c * rows + 6, 6, token("panel-2"));
+      for (let i = 0; i < rows * cols; i++) if (solution[i] === "1") draw.rect(x0 + (i % cols) * c, y0 + Math.floor(i / cols) * c, Math.ceil(c), Math.ceil(c), token("accent"));
+    },
+  });
+  void id;
+}
+const GALLERY_MODES: Record<string, string> = { journey: N("Journey"), daily: N("Daily Glow"), practice: N("Practice"), challenge: N("Challenges"), postcard: N("Postcards"), builder: N("Build a picture") };
+function postcardsScreen(w: number): void {
+  const lw = Math.min(w, 640);
+  const p = platform.save().progress;
+  para(T("Four seasonal pictures. Solve one and it reads as a postcard."), lw, "dim", "postcards-intro");
+  ui.column("postcard-list", () => {
+    for (const pc of POSTCARDS) {
+      const got = p.gallery.some((e) => e.id === pc.id);
+      rowButton(pc.id, T(pc.name), `${pc.rows}×${pc.cols} · ${T(got ? N("Solved") : N("Unsolved"))}`, lw, () => startPostcard(pc), got ? T("solved") : undefined);
+    }
+  }, { spacing: 10, width: lw });
+}
+let draft: { size: number; bits: number[] } = { size: 8, bits: new Array(64).fill(0) };
+function builderScreen(w: number): void {
+  const lw = Math.min(w, 640);
+  para(T("Tap cells to paint a picture, then play it: the game writes the clues."), lw, "dim", "builder-intro");
+  const sizes = [6, 8, 10];
+  flow("builder-sizes", sizes.map((n) => ({ id: `builder-size-${n}`, text: `${n}×${n}`, style: "seg-btn", selected: draft.size === n,
+    act: () => { ack(); draft = { size: n, bits: new Array(n * n).fill(0) }; } })), lw, 6, "start");
+  const n = draft.size, gap = 3, cell = Math.max(24, Math.min(52, (lw - gap * (n - 1)) / n));
+  ui.column("builder-grid", () => {
+    for (let r = 0; r < n; r++) {
+      ui.row(`builder-row-${r}`, () => {
+        for (let c = 0; c < n; c++) {
+          const on = draft.bits[r * n + c] === 1;
+          const res = ui.id(`bcell-${r}-${c}`).widget(T("Row {r}, column {c}, {state}", { r: r + 1, c: c + 1, state: on ? T("lit") : T("empty") }), {
+            role: "checkbox", checked: on, size: { width: cell, height: cell },
+            draw: (rc) => {
+              draw.roundRect(rc.x, rc.y, rc.width, rc.height, 4, on ? token("accent") : token("panel-2"));
+              draw.strokeRoundRect(rc.x, rc.y, rc.width, rc.height, 4, token("line"), 1);
+            },
+          });
+          if (res.activated && fresh()) later(() => { draft.bits[r * n + c] = on ? 0 : 1; });
+        }
+      }, { spacing: gap });
+    }
+  }, { spacing: gap, padding: { top: 6, bottom: 6 } });
+  flow("builder-actions", [
+    { id: "builder-play", text: T("Play this picture"), style: "btn-primary", act: () => {
+      if (!draft.bits.some((b) => b === 1)) { toast(T("Paint at least one cell first.")); return; }
+      if (!builtIsUnique(draft.size, draft.size, draft.bits)) { toast(T("More than one picture fits these clues — change a cell or add detail.")); return; }
+      ack(); startBuilt(draft.size, draft.size, draft.bits);
+    } },
+    { id: "builder-clear", text: T("Clear"), style: "btn-ghost", act: () => { ack(); draft.bits.fill(0); } },
+  ], lw, 8, "start");
+}
+function galleryScreen(w: number): void {
+  const p = platform.save().progress;
+  const list = p.gallery.slice().reverse();
+  para(T("Every picture you reveal is kept here."), w, "dim", "gallery-intro");
+  para(T("{n} picture(s) revealed.", { n: list.length }), w, "dim-small", "gallery-count");
+  if (!list.length) { para(T("Finish a puzzle to hang its picture here."), w, "dim", "gallery-empty"); return; }
+  cardGrid("gallery-grid", list.length, w, 170, 12, (i, cw) => {
+    const e = list[i]!;
+    ui.column(`gallery-${i}`, () => {
+      pictureThumb(`gallery-${i}-pic`, e.solution, e.rows, e.cols, cw - 30);
+      para(puzzleName(e.name), cw - 30, "card-h3");
+      para(`${e.rows}×${e.cols} · ${T(GALLERY_MODES[e.mode] ?? "Practice")} · ${e.date}`, cw - 30, "dim-small");
+    }, { style: "help-card", width: cw, spacing: 6 });
   });
 }
 function boardTable(id: string, rows: Row[], w: number, empty: string): void {
@@ -907,6 +1080,36 @@ function kbdFlow(id: string, keys: string[], w: number): void {
     for (const [j, k] of row.entries()) ui.row(`${id}-r${ri}-${j}`, () => ui.style(__l10nStyle("kbd-text")).label(k), { style: "kbd" });
   }, { spacing: 6 })), { spacing: 6 });
 }
+/** A one-line solving example drawn with the board's own colours: "." unknown, "#" lit, "x" crossed; clue, before, arrow, after. */
+function techDiagram(id: string, clue: string, before: string, after: string, w: number): void {
+  void id;
+  const n = before.length, cell = Math.max(14, Math.min(26, (w - 80) / (2 * n + 1.6)));
+  ui.widget("", {
+    role: "none", size: { width: w, height: cell + 10 },
+    draw: (r, st) => {
+      const sc = st.scale, c = cell * sc, y = r.y + (r.height - c) / 2;
+      draw.text(clue, r.x + 2 * sc, y + c * 0.12, __l10nDrawOptions({ size: c * 0.72, color: token("text"), weight: "bold" }));
+      const strip = (str: string, x0: number): void => {
+        for (let i = 0; i < n; i++) {
+          const ch = str[i], x = x0 + i * (c + 2 * sc);
+          draw.roundRect(x, y, c, c, 3, ch === "#" ? token("accent") : token("panel-2"));
+          draw.strokeRoundRect(x, y, c, c, 3, token("line"), 1);
+          if (ch === "x") draw.text("✕", x + c / 2, y + c * 0.1, __l10nDrawOptions({ size: c * 0.7, color: token("dim"), align: "center" }));
+        }
+      };
+      const x1 = r.x + 34 * sc, stripW = n * (c + 2 * sc);
+      strip(before, x1);
+      draw.text("→", x1 + stripW + 4 * sc, y + c * 0.1, __l10nDrawOptions({ size: c * 0.7, color: token("accent") }));
+      strip(after, x1 + stripW + c + 10 * sc);
+    },
+  });
+}
+const TECHNIQUES: [string, string, string, string, string, string][] = [
+  [N("Overlapping runs"), N("A run longer than half the line must cover the middle cells, wherever it sits. Light the overlap."), "4", ".....", ".###.", ""],
+  [N("Edge clues"), N("A lit cell touching the edge starts the run there: light the whole run and cross the cell after it."), "3", "#....", "###xx", ""],
+  [N("Full lines"), N("When the runs and gaps add up to the whole line, only one layout fits. Light the runs and cross the gaps."), "2 2", ".....", "##x##", ""],
+  [N("Finished runs"), N("Once a run is complete, the cells beside it must be empty. Cross them and move on."), "2", "##...", "##xxx", ""],
+];
 function helpScreen(w: number): void {
   para(plain(T("help.intro")), w, "text", "help-intro");
   const cards: [string, string][] = [
@@ -919,16 +1122,27 @@ function helpScreen(w: number): void {
     const [t, p] = cards[i]!;
     ui.column(`help-${i}`, () => { para(T(t), cw - 30, "card-h3"); para(p, cw - 30, "text"); }, { style: "help-card", width: cw, spacing: 6 });
   });
+  ui.column("tech-h", () => para(T("Solving techniques"), w, "h2"), { padding: { top: 14 } });
+  cardGrid("tech-cards", TECHNIQUES.length, w, 260, 12, (i, cw) => {
+    const [t, p, clue, a, b] = TECHNIQUES[i]!;
+    ui.column(`tech-${i}`, () => { para(T(t), cw - 30, "card-h3"); para(T(p), cw - 30, "text"); techDiagram(`tech-d-${i}`, clue, a, b, cw - 30); }, { style: "help-card", width: cw, spacing: 6 });
+  });
   ui.column("controls-h", () => para(T("Controls"), w, "h2"), { padding: { top: 14 } });
   // The effective keys and pad controls (the runtime's rebinds included).
   const rows: [string, string, string][] = [
     [N("Move cursor"), keysFor("cursor_up", "cursor_left", "cursor_down", "cursor_right"), padFor("cursor_up", "cursor_left", "cursor_down", "cursor_right")],
     [N("Fill cell"), keysFor("fill"), padFor("fill")],
     [N("Mark ✕"), keysFor("mark"), padFor("mark")],
+    [N("Dot •"), keysFor("dot"), padFor("dot")],
     [N("Clear mark"), keysFor("clear"), padFor("clear")],
     [N("Hint"), keysFor("hint"), padFor("hint")],
     [N("Undo"), keysFor("undo"), padFor("undo")],
+    [N("Redo"), keysFor("redo"), padFor("redo")],
+    [N("Lock"), keysFor("lock"), padFor("lock")],
+    [N("Revert to lock"), keysFor("revert"), padFor("revert")],
     [N("Pause"), keysFor("pause"), padFor("pause")],
+    [N("Zoom in"), keysFor("zoom_in"), padFor("zoom_in")],
+    [N("Zoom out"), keysFor("zoom_out"), padFor("zoom_out")],
     [N("Reset camera"), keysFor("camera"), padFor("camera")],
   ];
   cardGrid("controls-grid", rows.length, w, 230, 12, (i, cw) => {
@@ -1003,7 +1217,9 @@ function settingsScreen(w: number): void {
     toggleRow("set-captions", N("Captions"), N("Text cues for meaningful audio."), o.captions, lw, (v) => platform.setOption("captions", v));
     group(N("Controls"), lw);
     toggleRow("set-lefty", N("Left-handed tray"), "", o.leftHanded, lw, (v) => platform.setOption("leftHanded", v));
+    toggleRow("set-pin", N("Pin clue bars when zoomed"), N("Keeps the row and column clues on screen while you zoom into a big board."), o.pinClues, lw, (v) => platform.setOption("pinClues", v));
     toggleRow("set-hold", N("Hold to mark"), N("When on, press-and-hold a cell to cross it (touch)."), o.holdToMark, lw, (v) => platform.setOption("holdToMark", v));
+    toggleRow("set-force", N("Fill forced cells"), N("Light what the clues force and cross the empties as you play (Journey and Practice)."), o.autoForce, lw, (v) => platform.setOption("autoForce", v));
     group(N("Privacy"), lw);
     ui.row("set-reset-row", () => {
       ui.column("set-reset-l", () => { para(T("Replay tutorials"), lw - 140, "text"); para(T("Reset lesson completion."), lw - 140, "dim-small"); }, { width: lw - 130, spacing: 2 });
@@ -1064,7 +1280,7 @@ function resultsScreen(w: number): void {
 
 export function drawScreens(): void {
   if (app.screen !== "help") { drawScreensImmediate(); return; }
-  const actions = ["cursor_up","cursor_down","cursor_left","cursor_right","fill","mark","clear","hint","undo","pause","camera"];
+  const actions = ["cursor_up","cursor_down","cursor_left","cursor_right","fill","mark","dot","clear","hint","undo","redo","lock","revert","pause","camera","zoom_in","zoom_out"];
   const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
   ui.retain!("help-screen", version, drawScreensImmediate);
 }

@@ -263,6 +263,7 @@ export function clearBoard(): void {
 /** setBoard: a new board (size and seed), the camera swooping in from above. */
 export function setBoard(r: number, c: number, seed: number): void {
   rows = r; cols = c; boardSeed = seed;
+  zoom = 1; panX = 0; panZ = 0;
   fitShadowCamera();
   if (cells) scene.remove(cells);
   cells = null;
@@ -294,6 +295,10 @@ export function setBoard(r: number, c: number, seed: number): void {
   updateCamera();
 }
 
+let cellColors: number[] | null = null;
+const colorHex = ["", "#ef6b6b", "#f2c94c", "#5fcf8e"];
+/** Colored boards: the lit color of each cell (palette index; null for plain boards). */
+export function setColors(c: number[] | null): void { cellColors = c; }
 /** syncState: views follow a rules snapshot plus presentation events. */
 export function syncState(g: number[], r: number, c: number, events: GameEvent[] = []): void {
   grid = g;
@@ -301,7 +306,7 @@ export function syncState(g: number[], r: number, c: number, events: GameEvent[]
   for (let i = 0; i < g.length; i++) {
     const st = cellState[i]!;
     const v = g[i];
-    if (v === CELL.FILLED) { st.targetLift = 0.16; st.targetGlow = 1; st.targetColor.set(theme.lit); }
+    if (v === CELL.FILLED) { st.targetLift = 0.16; st.targetGlow = 1; st.targetColor.set(cellColors && cellColors[i] ? colorHex[cellColors[i]!]! : theme.lit); }
     else if (v === CELL.MARKED) { st.targetLift = -0.06; st.targetGlow = 0; st.targetColor.set(theme.cell).multiplyScalar(0.55); }
     else { st.targetLift = 0; st.targetGlow = 0; st.targetColor.set(theme.cell); }
   }
@@ -420,8 +425,8 @@ ghost.visible = false;
 scene.add(ghost);
 let hover = { r: -1, c: -1 };
 let focusCell = { r: -1, c: -1 };
-let ghostMode: "fill" | "mark" = "fill";
-export function setHover(r: number, c: number, mode: "fill" | "mark"): void { hover = { r, c }; ghostMode = mode; }
+let ghostMode: "fill" | "mark" | "dot" = "fill";
+export function setHover(r: number, c: number, mode: "fill" | "mark" | "dot"): void { hover = { r, c }; ghostMode = mode; }
 export function setFocusCell(r: number, c: number): void { focusCell = { r, c }; }
 
 // ---------------------------------------------------------------- particles (one pooled cloud) and motes
@@ -546,15 +551,73 @@ function startTransition(from: Pose, to: Pose, duration: number, ease: (t: numbe
 /** The camera reset action: back to the authored rest framing. */
 export function resetCamera(): void {
   if (!rows) return;
+  zoom = 1; panX = 0; panZ = 0;
   startTransition({ ...pose }, { dist: preferredDistance(), pitch: restPitch(), yaw: 0, y: 0 }, 0.6, easeOutCubic);
 }
 const target = new Vector3();
+/** Zoom (1 = the whole board framed; up to MAX_ZOOM) and the pan (world units, in cells) the player added to the authored framing. */
+export const MAX_ZOOM = 6;
+let zoom = 1, panX = 0, panZ = 0, fitting = false;
+export function zoomLevel(): number { return zoom; }
+function clampPan(): void {
+  const hx = Math.max(0, (cols || 8) / 2), hz = Math.max(0, (rows || 8) / 2);
+  panX = Math.max(-hx, Math.min(hx, panX)); panZ = Math.max(-hz, Math.min(hz, panZ));
+}
+/** Zooms by a factor, drawing the view toward the world point (cells from the board centre) under the anchor. */
+export function zoomBy(factor: number, ax?: number, az?: number): void {
+  if (!rows) return;
+  const next = Math.max(1, Math.min(MAX_ZOOM, zoom * factor));
+  const k = next / zoom;
+  if (ax !== undefined && az !== undefined && k > 1) { panX += (ax - panX) * (1 - 1 / k); panZ += (az - panZ) * (1 - 1 / k); }
+  zoom = next;
+  if (zoom <= 1.001) { zoom = 1; panX = 0; panZ = 0; }
+  clampPan();
+  transition = null;
+  updateCamera();
+}
+/** Pans by window pixels (the board follows the fingers). */
+export function panBy(dx: number, dy: number): void {
+  if (zoom <= 1.001) return;
+  const per = pixelsPerCell();
+  if (per <= 0) return;
+  panX -= dx / per; panZ -= dy / per;
+  clampPan();
+  updateCamera();
+}
+/** Slides the view so a cell is centred (keyboard play while zoomed). */
+export function panToCell(r: number, c: number): void {
+  if (zoom <= 1.001) return;
+  panX = c - (cols - 1) / 2; panZ = r - (rows - 1) / 2;
+  clampPan();
+  updateCamera();
+}
+/** Where the board's cell (r, c) is, in world cells from its centre. */
+export function cellWorld(r: number, c: number): { x: number; z: number } { return { x: c - (cols - 1) / 2, z: r - (rows - 1) / 2 }; }
+/** The world point under a window pixel (cells from the board centre), or null off the ground plane. */
+export function worldAt(x: number, y: number): { x: number; z: number } | null {
+  if (!rows || !field.width) return null;
+  ndc.set(((x - field.x) / field.width) * 2 - 1, -(((y - field.y) / field.height) * 2 - 1));
+  const o = probe.position;
+  const p = new Vector3(ndc.x, ndc.y, 0.5).unproject(probe).sub(o).normalize();
+  if (Math.abs(p.y) < 1e-6) return null;
+  const t = (0.2 - o.y) / p.y;
+  return t > 0 ? { x: o.x + p.x * t, z: o.z + p.z * t } : null;
+}
+function pixelsPerCell(): number {
+  if (!rows || !cols || cols < 2) return 0;
+  cellPos(0, 0, tmpV); tmpV.y = 0.2; tmpV.project(probe);
+  const x0 = tmpV.x;
+  cellPos(0, 1, tmpV); tmpV.y = 0.2; tmpV.project(probe);
+  return Math.abs(tmpV.x - x0) * 0.5 * field.width;
+}
 function updateCamera(): void {
-  const d = pose.dist;
+  const zm = fitting ? 1 : zoom;
+  const d = pose.dist / zm;
   const y = Math.sin(pose.pitch) * d;
   const hz = Math.cos(pose.pitch) * d;
-  probe.position.set(Math.sin(pose.yaw) * hz + framePan, y + pose.y, Math.cos(pose.yaw) * hz);
-  target.set(framePan, 0, -FRAMING.lookAhead);
+  const px = fitting ? 0 : panX, pz = fitting ? 0 : panZ;
+  probe.position.set(Math.sin(pose.yaw) * hz + framePan + px, y + pose.y, Math.cos(pose.yaw) * hz + pz);
+  target.set(framePan + px, 0, -FRAMING.lookAhead + pz);
   probe.lookAt(target);
   probe.updateMatrixWorld();
   // Narrow views of big boards pull the camera far back: the fog band slides with it (no change up to 40 units).
@@ -589,6 +652,7 @@ function fitDistance(): number {
   const cw = field.width;
   const clueXMin = cw ? -1 + (2 * ins.clueLeftPx) / cw : -1;
   const saved = pose.dist;
+  fitting = true;
   const fits = (dist: number): boolean => {
     pose.dist = dist;
     framePan = 0;
@@ -616,6 +680,7 @@ function fitDistance(): number {
   }
   fits(result); // leaves framePan set for the fitted distance
   pose.dist = saved;
+  fitting = false;
   updateCamera();
   return result;
 }

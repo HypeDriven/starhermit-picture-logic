@@ -38,6 +38,11 @@ export function warm(): void { ensure(); }
 
 /** The board for a spec: at once (Journey table) or from the worker. Returns a cancel. */
 export function puzzleFor(spec: Spec, done: (p: Puzzle | null, error?: string) => void): () => void {
+  if (spec.fixedSolution) {
+    done({ id: spec.id, seed: spec.seed, rows: spec.rows, cols: spec.cols, solution: Array.from(spec.fixedSolution, (b) => (b === "1" ? 1 : 0)),
+      constraints: spec.constraints ?? {}, parMs: spec.parMs, ...(spec.fixedColors ? { colors: spec.fixedColors } : {}), name: spec.name ?? "", theme: spec.theme ?? "dawn-garden" });
+    return () => undefined;
+  }
   const fixed = journeyPuzzle(spec);
   if (fixed) { done(fixed); return () => undefined; }
   const run = (): void => {

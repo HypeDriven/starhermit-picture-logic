@@ -25,11 +25,12 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 // it too, so a hidden window and slow frames never move them and play
 // scripts replay exactly.
 import { clipboard, frame, levelSettings, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, setTargetFps } from "starhermit:engine";
-import { onAction, onPointerButton, onPointerMove, onTouch, primaryPointer } from "starhermit:input";
+import * as input from "starhermit:input";
+import { onAction, onPointerButton, onPointerMove, onTouch, onWheel, primaryPointer } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
 import {
-  CELL, Content, Progress, Rules, formatMs, hashSeed, type Command, type Envelope, type GameEvent, type Lesson, type Preset, type Puzzle,
+  CELL, Content, Progress, Rules, formatMs, hashSeed, type Command, type Envelope, type GameEvent, type Lesson, type Postcard, type Preset, type Puzzle,
   type Spec, type State,
 } from "./game.ts";
 import * as audio from "./audio.ts";
@@ -42,11 +43,11 @@ import { drawScreens } from "./screens.ts";
 import { applyTokens, initStyles } from "./style.ts";
 
 export const BUILD_VERSION = "1.0.0";
-export type ScreenName = "title" | "modes" | "journey" | "practice" | "challenge" | "learn" | "scores" | "help" | "settings" | "results";
+export type ScreenName = "title" | "modes" | "journey" | "practice" | "challenge" | "learn" | "scores" | "gallery" | "postcards" | "builder" | "help" | "settings" | "results";
 export interface LessonRun { def: Lesson; step: number; count: number; reqCount: number | null }
 export interface Session {
-  kind: "journey" | "daily" | "practice" | "challenge" | "lesson";
-  spec: Spec; puzzle: Puzzle; state: State; label: string; ranked: boolean; undoStack: number[][];
+  kind: "journey" | "daily" | "practice" | "challenge" | "lesson" | "postcard" | "builder";
+  spec: Spec; puzzle: Puzzle; state: State; label: string; ranked: boolean; undoStack: number[][]; redoStack?: number[][]; lockGrid?: number[] | null;
   lesson: LessonRun | null; replayEnv: Envelope; saveAt: number; presetId?: string;
 }
 export interface Results {
@@ -61,6 +62,8 @@ export const app = {
   screen: "title" as ScreenName | null,
   /** Settings opened from the pause card return there. */
   settingsFromPause: false,
+  /** The palette color a fill paints on a colored board (1-based). */
+  color: 1,
   /** Frame the screen opened on (the press that opened it must not also act on it). */
   openedFrame: 0,
   focusNext: null as string | null,
@@ -96,14 +99,14 @@ export function toast(text: string): void {
   const handle = ui.toast!(text, { duration: 3.1, position: app.screen ? "top" : "bottom", offset: app.screen ? 12 : 90, style: "toast", dismissible: false });
   if (handle) toastHandles.set(text, handle);
 }
-export function inputMode(): "fill" | "mark" { return platform.options.inputMode; }
+export function inputMode(): "fill" | "mark" | "dot" { return platform.options.inputMode; }
 export function playing(): boolean { return !!app.session && app.phase === "active" && !app.paused && app.screen === null; }
 
 // ------------------------------------------------------------------ screens
 /** ui.js show(): a screen opens with its first control focused, for keyboard and pad players. */
 const FIRST_FOCUS: Partial<Record<ScreenName, string>> = {
   title: "btn-play", modes: "mode-learn", journey: "stage-1", practice: "preset-practice-calm", challenge: "challenge-blitz",
-  learn: "lesson-1", scores: "btn-back", help: "btn-back", settings: "btn-back", results: "result-next",
+  learn: "lesson-1", scores: "btn-back", gallery: "btn-back", postcards: "postcard-winter", builder: "builder-play", help: "btn-back", settings: "btn-back", results: "result-next",
 };
 export function openScreen(name: ScreenName | null): void {
   app.screen = name;
@@ -118,7 +121,7 @@ export function goTitle(): void { openScreen("title"); }
 export function back(): void {
   const s = app.screen;
   if (s === "settings" && app.settingsFromPause && app.session) { app.settingsFromPause = false; openScreen(null); return; }
-  if (s === "journey" || s === "practice" || s === "challenge" || s === "learn") { openScreen("modes"); return; }
+  if (s === "journey" || s === "practice" || s === "challenge" || s === "learn" || s === "postcards" || s === "builder") { openScreen("modes"); return; }
   goTitle();
 }
 export function openSettings(fromPause: boolean): void { app.settingsFromPause = fromPause; openScreen("settings"); }
@@ -134,12 +137,15 @@ export function sessionLabel(s: { kind: string; spec?: Spec; presetId?: string; 
     return T("Practice · {name}", { name: T(preset ? preset.name : N("Custom")) });
   }
   if (s.kind === "challenge" && s.spec) return T(s.spec.name ?? "");
+  if (s.kind === "postcard" && s.spec) return T("Postcard · {name}", { name: T(s.spec.name ?? "") });
+  if (s.kind === "builder") return T("Your picture");
   if (s.kind === "lesson") return T("Lesson · {name}", { name: T(s.lesson?.def?.name ?? "") });
   return s.label ?? "";
 }
 function makeSession(kind: Session["kind"], spec: Spec, puzzle: Puzzle, label: string, lesson: LessonRun | null = null): Session {
   const state = Rules.createState({
-    id: puzzle.id, seed: puzzle.seed, rows: puzzle.rows, cols: puzzle.cols, solution: puzzle.solution, parMs: spec.parMs, constraints: spec.constraints,
+    id: puzzle.id, seed: puzzle.seed, rows: puzzle.rows, cols: puzzle.cols, solution: puzzle.solution, colors: puzzle.colors, parMs: spec.parMs,
+    constraints: (kind === "journey" || kind === "practice") && platform.options.autoForce ? { ...spec.constraints, autoForce: true } : spec.constraints,
   });
   return {
     kind, spec, puzzle, state, label, ranked: !!spec.ranked, undoStack: [], lesson,
@@ -181,6 +187,28 @@ export function startCustomPractice(text: string, size: number): void {
   const t = text.trim() || `seed-${Math.floor(Math.random() * 1e6)}`;
   startPractice({ id: `practice-custom-${t}-${size}`, name: "Custom", rows: size, cols: size, density: 0.6, note: "" }, t);
 }
+export function startPostcard(pc: Postcard): void {
+  const spec: Spec = {
+    id: pc.id, seed: hashSeed(pc.id), rows: pc.rows, cols: pc.cols, parMs: pc.rows * pc.cols * 4200, theme: pc.theme,
+    fixedSolution: pc.solution.join(""), ...(pc.colors ? { fixedColors: pc.colors } : {}), name: pc.name, caption: pc.caption,
+  };
+  prepare("postcard", spec, `Postcard · ${pc.name}`);
+}
+/** A picture the player painted (its clues are written from it; its solution is unique, checked by the caller). */
+export function startBuilt(rows: number, cols: number, bits: number[]): void {
+  const key = bits.join("");
+  const spec: Spec = {
+    id: `built-${rows}x${cols}-${hashSeed(key).toString(16)}`, seed: hashSeed(key), rows, cols, parMs: rows * cols * 4200, theme: platform.options.theme,
+    fixedSolution: key, name: N("Your picture"),
+  };
+  prepare("builder", spec, "Your picture");
+}
+/** Whether a painted picture's clues have exactly one solution (the board is fair). */
+export function builtIsUnique(rows: number, cols: number, bits: number[]): boolean {
+  if (!bits.some((b) => b === 1)) return false;
+  const { rowClues, colClues } = Rules.computeClues(bits, rows, cols);
+  return Rules.solvePuzzle(rows, cols, rowClues, colClues, 200000).solutions === 1;
+}
 export function startChallenge(spec: Spec): void { prepare("challenge", spec, spec.name ?? ""); }
 export function startLesson(lesson: Lesson): void {
   cancelPreparing();
@@ -208,6 +236,8 @@ function beginPlay(s: Session): void {
   audio.setSuspended(false);
   render.setTheme(s.puzzle.theme);
   render.setBoard(s.state.rows, s.state.cols, s.state.seed);
+  app.color = 1;
+  render.setColors(s.state.colors ?? null);
   render.syncState(s.state.grid, s.state.rows, s.state.cols);
   render.setFocusCell(0, 0);
   render.setHover(-1, -1, inputMode());
@@ -251,7 +281,7 @@ export function resumeSnapshot(): void {
     const state = Rules.deserialize(snap.stateJson);
     const s: Session = {
       kind: snap.kind as Session["kind"], spec: snap.spec, puzzle: snap.puzzle, state, label: snap.label, ranked: !!snap.spec.ranked,
-      undoStack: snap.undoStack || [], lesson: null,
+      undoStack: snap.undoStack || [], redoStack: [], lockGrid: snap.lockGrid ?? null, lesson: null,
       replayEnv: snap.replayEnv || Rules.createReplayEnvelope(state, Content.CONTENT_VERSION, BUILD_VERSION), saveAt: clockMs,
     };
     if (snap.presetId) s.presetId = snap.presetId;
@@ -272,7 +302,8 @@ function countRemaining(req: { r?: number; c?: number }, mark: boolean): number 
     const r = Math.floor(i / s.cols), c = i % s.cols;
     if (req.r !== undefined && req.r !== r) continue;
     if (req.c !== undefined && req.c !== c) continue;
-    if (mark ? s.solution[i] === 0 && s.grid[i] === CELL.UNKNOWN : s.solution[i] === 1 && s.grid[i] !== CELL.FILLED) n++;
+    const cell = s.grid[i];
+    if (mark ? s.solution[i] === 0 && (cell === CELL.UNKNOWN || cell === CELL.DOT) : s.solution[i] === 1 && cell !== CELL.FILLED) n++;
   }
   return n;
 }
@@ -327,12 +358,16 @@ export function doAction(cmd: Command): void {
   const s = sess.state;
   // "Mark" on a marked cell clears it (toggle feel).
   if (cmd.type === "mark" && cmd.r != null && cmd.c != null && s.grid[cmd.r * s.cols + cmd.c] === CELL.MARKED) cmd = { ...cmd, type: "clear" };
+  // "Dot" on a dotted cell clears it too.
+  if (cmd.type === "dot" && cmd.r != null && cmd.c != null && s.grid[cmd.r * s.cols + cmd.c] === CELL.DOT) cmd = { ...cmd, type: "clear" };
+  if (cmd.type === "fill" && s.colors) cmd = { ...cmd, color: app.color };
   if (!lessonGate(cmd)) return;
   const v = Rules.validate(s, cmd);
   if (!v.ok) { explainInvalid(v.reason ?? ""); return; }
-  if (["fill", "mark", "clear", "hint"].includes(cmd.type) && s.constraints.allowUndo) {
+  if (["fill", "mark", "dot", "clear", "hint"].includes(cmd.type) && s.constraints.allowUndo) {
     sess.undoStack.push(s.grid.slice());
     if (sess.undoStack.length > 200) sess.undoStack.shift();
+    sess.redoStack = [];
   }
   const res = Rules.applyCommand(s, { ...cmd, id: `${sessionId}-t${s.turn}` });
   Rules.replayRecord(sess.replayEnv, s, cmd, res);
@@ -348,12 +383,45 @@ export function undo(): void {
   const s = sess.state;
   const snap = sess.undoStack.pop();
   if (!snap) { toast(T("Nothing to undo.")); return; }
-  const cmd: Command = { type: "restore", grid: snap };
+  (sess.redoStack ??= []).push(s.grid.slice());
+  restoreGrid(sess, snap);
+}
+/** Applies a saved grid as a recorded "restore" command (undo, redo and the lock all go through it). */
+function restoreGrid(sess: Session, grid: number[]): void {
+  const s = sess.state;
+  const cmd: Command = { type: "restore", grid };
   const res = Rules.applyCommand(s, cmd);
   if (!res.ok) { explainInvalid(res.reason ?? ""); return; }
   Rules.replayRecord(sess.replayEnv, s, cmd, res);
   handleEvents(res.events);
   render.syncState(s.grid, s.rows, s.cols, res.events);
+}
+export function redo(): void {
+  const sess = app.session;
+  if (!sess || app.phase !== "active" || app.paused || !sess.state.constraints.allowUndo) return;
+  const snap = sess.redoStack?.pop();
+  if (!snap) { toast(T("Nothing to redo.")); return; }
+  sess.undoStack.push(sess.state.grid.slice());
+  restoreGrid(sess, snap);
+}
+/** Lock the board as it is: a guess can be tried and abandoned with revertToLock. */
+export function lockBoard(): void {
+  const sess = app.session;
+  if (!sess || app.phase !== "active" || app.paused || !sess.state.constraints.allowUndo) return;
+  sess.lockGrid = sess.state.grid.slice();
+  audio.event("ui-toggle");
+  toast(T("Locked. Try a guess — Revert jumps back here."));
+}
+export function revertToLock(): void {
+  const sess = app.session;
+  if (!sess || app.phase !== "active" || app.paused || !sess.state.constraints.allowUndo) return;
+  const lock = sess.lockGrid;
+  if (!lock) { toast(T("Nothing is locked.")); return; }
+  sess.undoStack.push(sess.state.grid.slice());
+  sess.redoStack = [];
+  sess.lockGrid = null;
+  restoreGrid(sess, lock);
+  toast(T("Back at the lock."));
 }
 export function hint(): void { doAction({ type: "hint" }); }
 const INVALID: Record<string, string> = {
@@ -381,11 +449,14 @@ function handleEvents(events: GameEvent[]): void {
     switch (ev.type) {
       case "fill": audio.event("fill"); if (captions) announce(T("Cell lit")); break;
       case "mark": audio.event("mark"); break;
+      case "dot": audio.event("dot"); break;
       case "clear": audio.event("clear"); break;
       case "restore": audio.event("undo"); break;
+      case "autofill": audio.event("line"); announce(T("The clues forced some cells — lit for you.")); break;
       case "propagate": audio.event("line"); announce(T("A line resolved — certain cells crossed for you.")); break;
       case "mistake":
         audio.event("error");
+        if (ev.reason === "wrong-color") { announce(T("That cell is lit in another color."), true); if (captions) toast(T("✕ Wrong color — mistake counted")); break; }
         announce(s.constraints.maxMistakes !== null
           ? T("That cell is empty. Mistake {n} of {max}.", { n: s.mistakes, max: s.constraints.maxMistakes })
           : T("That cell is empty. Mistake {n}.", { n: s.mistakes }), true);
@@ -414,8 +485,8 @@ export function saveSnapshot(): void {
   if (!s || app.phase === "results" || s.state.status !== "active" || s.kind === "lesson") return;
   platform.save().progress.lastSnapshot = {
     savedAt: new Date(platform.nowMs()).toISOString(), kind: s.kind, label: s.label, spec: s.spec, ...(s.presetId ? { presetId: s.presetId } : {}),
-    puzzle: { id: s.puzzle.id, seed: s.puzzle.seed, rows: s.puzzle.rows, cols: s.puzzle.cols, solution: s.puzzle.solution, name: s.puzzle.name, theme: s.puzzle.theme },
-    stateJson: Rules.serialize(s.state), stateElapsed: s.state.elapsedMs, undoStack: s.undoStack.slice(-50), replayEnv: s.replayEnv,
+    puzzle: { ...(s.puzzle.colors ? { colors: s.puzzle.colors } : {}), id: s.puzzle.id, seed: s.puzzle.seed, rows: s.puzzle.rows, cols: s.puzzle.cols, solution: s.puzzle.solution, name: s.puzzle.name, theme: s.puzzle.theme },
+    stateJson: Rules.serialize(s.state), stateElapsed: s.state.elapsedMs, undoStack: s.undoStack.slice(-50), lockGrid: s.lockGrid ?? null, replayEnv: s.replayEnv,
   };
   s.saveAt = clockMs;
   platform.persist();
@@ -438,7 +509,7 @@ function onTerminal(): void {
   const iso = new Date(platform.nowMs()).toISOString();
   const grant = (key: string, name: string): void => { if (Progress.unlockAchievement(p, key, iso)) unlocked.push(name); };
   if (won) {
-    p.completions++;
+    if (s.kind !== "builder") p.completions++;
     p.cleanStreak = clean ? p.cleanStreak + 1 : 0;
     p.bestCleanStreak = Math.max(p.bestCleanStreak, p.cleanStreak);
     grant("first-light", N("First Light"));
@@ -461,6 +532,8 @@ function onTerminal(): void {
       const streak = Progress.dailyStreak(p, key);
       progressText = () => T("Daily streak: {n} day(s).", { n: streak });
       if (streak >= 7) grant("daily-7", N("Week of Light"));
+      const month = key.slice(0, 7);
+      if (Progress.awardTrophy(p, month, iso)) unlocked.push(T("Daily trophy · {month}", { month }));
     } else progressText = () => T("The daily board keeps your best attempt — try again.");
   } else if (s.kind === "challenge") {
     const prev = p.challenges[s.spec.id];
@@ -471,6 +544,10 @@ function onTerminal(): void {
   } else if (s.kind === "practice") {
     p.practicePlays++;
     progressText = () => T("Practice is unranked — undo and hints were free.");
+  } else if (s.kind === "postcard") {
+    progressText = () => T(s.spec.caption ?? "");
+  } else if (s.kind === "builder") {
+    progressText = () => T("Your own picture, solved from its own clues — it hangs in the Gallery.");
   } else if (s.kind === "lesson") {
     p.lessons[s.lesson!.def.id] = true;
     const done = Content.LESSONS.filter((l) => p.lessons[l.id]).length;
@@ -478,7 +555,8 @@ function onTerminal(): void {
     app.lesson = null;
   }
   if (won && s.kind !== "lesson") {
-    Progress.addLeaderboard(p, {
+    Progress.recordGallery(p, { id: s.puzzle.id, name: s.puzzle.name, rows: s.puzzle.rows, cols: s.puzzle.cols, solution: s.puzzle.solution.join(""), theme: s.puzzle.theme, mode: s.kind, date: iso.slice(0, 10) });
+    if (s.kind !== "builder") Progress.addLeaderboard(p, {
       name: platform.displayName() || save.name || T("You"), score: comp.total, mistakes: st.mistakes, elapsedMs: st.elapsedMs,
       mode: s.kind, ...(s.presetId ? { presetId: s.presetId } : {}), seed: st.seed.toString(16), ruleset: Content.CONTENT_VERSION,
       date: iso.slice(0, 10),
@@ -539,10 +617,11 @@ export function resultsNext(): void {
 }
 
 // ------------------------------------------------------------------ misc actions
-export function setInputMode(mode: "fill" | "mark"): void {
+export function setInputMode(mode: "fill" | "mark" | "dot"): void {
   platform.setOption("inputMode", mode);
   audio.event("ack");
 }
+export function setColor(n: number): void { app.color = n; audio.event("ack"); }
 export function resetCamera(): void { render.resetCamera(); audio.event("ack"); }
 export function signIn(): void { void requestSignIn().catch(() => undefined); }
 export function copyInvite(): void {
@@ -561,13 +640,14 @@ export function ack(): void { audio.event("ack"); }
 function setCursor(r: number, c: number): void {
   app.cursor = { r, c };
   render.setFocusCell(r, c);
+  if (render.zoomLevel() > 1) render.panToCell(r, c);
   if (app.phase === "active") audio.event("focus");
   const s = app.session?.state;
   if (s) announce(cellLabel(s, r, c));
 }
 export function cellLabel(s: State, r: number, c: number): string {
   const v = s.grid[r * s.cols + c];
-  const key = v === CELL.FILLED ? N("Row {r}, column {c}, lit") : v === CELL.MARKED ? N("Row {r}, column {c}, crossed") : N("Row {r}, column {c}, unknown");
+  const key = v === CELL.FILLED ? N("Row {r}, column {c}, lit") : v === CELL.MARKED ? N("Row {r}, column {c}, crossed") : v === CELL.DOT ? N("Row {r}, column {c}, dotted") : N("Row {r}, column {c}, unknown");
   return T(key, { r: r + 1, c: c + 1 });
 }
 onAction((e) => {
@@ -594,12 +674,26 @@ onAction((e) => {
     }
     case "fill": if (ui.focused() === null) doAction({ type: "fill", r, c }); break; // Enter / Space on a focused button is the button's
     case "mark": doAction({ type: "mark", r, c }); break;
+    case "dot": doAction({ type: "dot", r, c }); break;
     case "clear": doAction({ type: "clear", r, c }); break;
     case "hint": hint(); break;
     case "undo": undo(); break;
+    case "redo": redo(); break;
+    case "lock": lockBoard(); break;
+    case "revert": revertToLock(); break;
     case "camera": resetCamera(); break;
+    case "zoom_in": zoomAtCursor(1.4); break;
+    case "zoom_out": zoomAtCursor(1 / 1.4); break;
   }
 });
+/** Zoom toward the cursor's cell (keys and the rail's buttons). */
+export function zoomAtCursor(f: number): void {
+  const s = app.session?.state;
+  if (!s || app.phase !== "active" || app.paused) return;
+  const w = render.cellWorld(app.cursor.r, app.cursor.c);
+  render.zoomBy(f, w.x, w.z);
+  audio.event("ack");
+}
 
 // ------------------------------------------------------------------ the board by pointer and touch (ui.js _bindPainting)
 /** Rectangles (window pixels) where a press belongs to the UI, set by screens.ts each frame. */
@@ -612,7 +706,24 @@ type PEvent = { kind: "down" | "move" | "up" | "cancel"; x: number; y: number; i
 const events: PEvent[] = [];
 let lastTouch = -1e9;
 /** The active stroke: its action, the cells it already did, and a press waiting to tell a tap from a hold (hold to mark). */
-let paint: { id: number; action: "fill" | "mark"; done: Set<string>; pending: { r: number; c: number } | null; at: number } | null = null;
+let paint: { id: number; action: "fill" | "mark" | "dot"; done: Set<string>; pending: { r: number; c: number } | null; at: number; holdMark?: boolean } | null = null;
+let lastPointer = { x: 0, y: 0 };
+// Pinch (two fingers) zooms and pans the board; the wheel zooms toward the pointer. The engine recognises the pinch.
+let pinchZoom0 = 1;
+(input as unknown as { onGesture?: (l: (e: { type: string; x: number; y: number; dx: number; dy: number; scale: number }) => void) => void }).onGesture?.((e) => {
+  if (!playing()) return;
+  if (e.type === "pinchStart") { paint = null; pinchZoom0 = render.zoomLevel(); return; }
+  if (e.type === "pinch") {
+    const w = render.worldAt(e.x, e.y);
+    render.zoomBy((pinchZoom0 * e.scale) / render.zoomLevel(), w?.x, w?.z);
+    render.panBy(e.dx, e.dy);
+  }
+});
+onWheel((_dx, dy) => {
+  if (!playing() || !dy || !inField(lastPointer.x, lastPointer.y) || onHud(lastPointer.x, lastPointer.y)) return;
+  const w = render.worldAt(lastPointer.x, lastPointer.y);
+  render.zoomBy(dy < 0 ? 1.18 : 1 / 1.18, w?.x, w?.z);
+});
 onTouch((e) => {
   lastTouch = now();
   if (e.control) return;
@@ -623,7 +734,7 @@ onPointerButton((e) => {
   if (now() - lastTouch < 0.6 || (e.button !== 0 && e.button !== 2)) return;
   events.push({ kind: e.pressed ? "down" : "up", x: e.x, y: e.y, id: -1, button: e.button, touch: false });
 });
-onPointerMove((x, y) => { if (now() - lastTouch >= 0.6) events.push({ kind: "move", x, y, id: -1, button: 0, touch: false }); });
+onPointerMove((x, y) => { lastPointer = { x, y }; if (now() - lastTouch >= 0.6) events.push({ kind: "move", x, y, id: -1, button: 0, touch: false }); });
 function applyPaint(cell: { r: number; c: number }): void {
   if (!paint) return;
   const key = `${cell.r},${cell.c}`;
@@ -659,7 +770,10 @@ function pointerInput(): void {
       const action = ev.button === 2 ? "mark" : inputMode();
       paint = { id: ev.id, action, done: new Set(), pending: null, at: clockMs };
       // Hold to mark (touch): the first action waits until tap or hold is decided.
-      if (platform.options.holdToMark && ev.touch && action === "fill") paint.pending = cell;
+      // On zoomable (big) boards a touch waits 90 ms so a second finger (a pinch) can cancel it before it acts.
+      const holdMark = platform.options.holdToMark && action === "fill";
+      const zoomable = (app.session?.state.rows ?? 0) * (app.session?.state.cols ?? 0) > 225 || render.zoomLevel() > 1;
+      if (ev.touch && (holdMark || zoomable)) { paint.pending = cell; paint.holdMark = holdMark; }
       else applyPaint(cell);
       continue;
     }
@@ -668,10 +782,10 @@ function pointerInput(): void {
     paint = null;
   }
   // The hold threshold (380 ms) on the round's clock.
-  if (paint?.pending && clockMs - paint.at >= 380) {
+  if (paint?.pending && clockMs - paint.at >= (paint.holdMark ? 380 : 90)) {
     const cell = paint.pending;
     paint.pending = null;
-    paint.action = "mark";
+    if (paint.holdMark) paint.action = "mark";
     applyPaint(cell);
   }
   if (!playing()) { paint = null; if (app.hover) { app.hover = null; render.setHover(-1, -1, inputMode()); } }

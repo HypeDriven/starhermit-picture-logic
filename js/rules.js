@@ -9,7 +9,9 @@ import { Rng, fnv1a } from './prng.js';
 
 export const RULES_VERSION = 1;
 
-export const CELL = Object.freeze({ UNKNOWN: 0, FILLED: 1, MARKED: 2 });
+// DOT is a player-only "maybe" annotation. It is not a fill and not a cross:
+// completion, solver, hints and scoring treat a dotted cell as still unresolved.
+export const CELL = Object.freeze({ UNKNOWN: 0, FILLED: 1, MARKED: 2, DOT: 3 });
 
 export const STATUS = Object.freeze({
   ACTIVE: 'active',
@@ -56,6 +58,42 @@ export function computeClues(solution, rows, cols) {
   return { rowClues, colClues };
 }
 
+// Match each clue to its own run in board order, including equal-length runs.
+// As with completed lines, only verified fills count toward completion.
+// The color of each run of a line, in clue order (colored boards; 1 elsewhere).
+export function runColors(state, isRow, index) {
+  const { rows, cols, solution, colors } = state;
+  const length = isRow ? cols : rows, first = isRow ? index * cols : index, stride = isRow ? 1 : cols;
+  const out = [];
+  let inside = false;
+  for (let i = 0; i < length; i++) {
+    const cell = first + i * stride;
+    if (solution[cell] === 1) { if (!inside) out.push(colors ? colors[cell] : 1); inside = true; } else inside = false;
+  }
+  return out;
+}
+
+export function completedClues(state, isRow, index) {
+  const { rows, cols, grid, solution } = state;
+  const length = isRow ? cols : rows;
+  const first = isRow ? index * cols : index;
+  const stride = isRow ? 1 : cols;
+  const done = [];
+  let run = -1;
+  let insideRun = false;
+  for (let i = 0; i < length; i++) {
+    const cell = first + i * stride;
+    if (solution[cell] === 1) {
+      if (!insideRun) done[++run] = true;
+      if (grid[cell] !== CELL.FILLED) done[run] = false;
+      insideRun = true;
+    } else {
+      insideRun = false;
+    }
+  }
+  return done;
+}
+
 // ---------------------------------------------------------------------------
 // State construction
 // ---------------------------------------------------------------------------
@@ -75,6 +113,7 @@ export function createState(spec) {
     allowMarks: true,
     allowHints: true,
     allowUndo: true,
+    autoForce: false,
   }, spec.constraints || {});
   const parMs = spec.parMs ?? Math.round(rows * cols * 4000);
   return {
@@ -83,6 +122,7 @@ export function createState(spec) {
     seed: seed >>> 0,
     rows, cols,
     solution: solution.slice(),
+    ...(Array.isArray(spec.colors) && spec.colors.length === solution.length ? { colors: spec.colors.slice() } : {}),
     rowClues, colClues,
     grid: new Array(rows * cols).fill(CELL.UNKNOWN),
     turn: 0,          // monotonically increasing, one per accepted command
@@ -152,6 +192,7 @@ export function validate(state, cmd) {
     }
     case 'fill':
     case 'mark':
+    case 'dot':
     case 'clear': {
       const { r, c } = cmd;
       if (!Number.isInteger(r) || !Number.isInteger(c) ||
@@ -169,18 +210,24 @@ export function validate(state, cmd) {
       }
       if (cmd.type === 'mark') {
         if (!state.constraints.allowMarks) return { ok: false, reason: 'marks-disabled' };
+        // A dotted ("maybe") cell can be upgraded to a cross; fills/crosses are not overwritten.
+        if (cell !== CELL.UNKNOWN && cell !== CELL.DOT) return { ok: false, reason: 'cell-not-unknown' };
+        return { ok: true };
+      }
+      if (cmd.type === 'dot') {
+        if (!state.constraints.allowMarks) return { ok: false, reason: 'marks-disabled' };
         if (cell !== CELL.UNKNOWN) return { ok: false, reason: 'cell-not-unknown' };
         return { ok: true };
       }
-      // clear: only MARKED cells can be cleared (fills are locked once correct)
-      if (cell !== CELL.MARKED) return { ok: false, reason: 'cell-not-marked' };
+      // clear: only MARKED or DOT cells can be cleared (fills are locked once correct)
+      if (cell !== CELL.MARKED && cell !== CELL.DOT) return { ok: false, reason: 'cell-not-marked' };
       return { ok: true };
     }
     case 'hint': {
       if (!state.constraints.allowHints) return { ok: false, reason: 'hints-disabled' };
       const remaining = state.grid.some((g, i) =>
         g !== CELL.FILLED && state.solution[i] === 1) ||
-        state.grid.some((g, i) => g === CELL.UNKNOWN && state.solution[i] === 0);
+        state.grid.some((g, i) => (g === CELL.UNKNOWN || g === CELL.DOT) && state.solution[i] === 0);
       if (!remaining) return { ok: false, reason: 'nothing-to-reveal' };
       return { ok: true };
     }
@@ -191,7 +238,7 @@ export function validate(state, cmd) {
       if (!state.constraints.allowUndo) return { ok: false, reason: 'undo-disabled' };
       const g = cmd.grid;
       if (!Array.isArray(g) || g.length !== state.rows * state.cols) return { ok: false, reason: 'bad-restore' };
-      if (!g.every(v => v === 0 || v === 1 || v === 2)) return { ok: false, reason: 'bad-restore' };
+      if (!g.every(v => v === 0 || v === 1 || v === 2 || v === 3)) return { ok: false, reason: 'bad-restore' };
       // A restore may never un-fill a correctly filled cell (fills are locked truth).
       for (let i = 0; i < g.length; i++) {
         if (state.grid[i] === CELL.FILLED && g[i] !== CELL.FILLED) {
@@ -216,8 +263,9 @@ export function legalTargets(state) {
       const cell = state.grid[r * state.cols + c];
       const acts = [];
       if (cell !== CELL.FILLED) acts.push('fill');
-      if (cell === CELL.UNKNOWN && state.constraints.allowMarks) acts.push('mark');
-      if (cell === CELL.MARKED) acts.push('clear');
+      if (cell === CELL.UNKNOWN && state.constraints.allowMarks) acts.push('mark', 'dot');
+      if (cell === CELL.DOT && state.constraints.allowMarks) acts.push('mark');
+      if (cell === CELL.MARKED || cell === CELL.DOT) acts.push('clear');
       if (acts.length) out.push({ r, c, actions: acts });
     }
   }
@@ -241,7 +289,7 @@ function propagateLine(state, isRow, index) {
   const changed = [];
   for (let i = 0; i < n; i++) {
     const idx = isRow ? index * cols + i : i * cols + index;
-    if (grid[idx] === CELL.UNKNOWN && solution[idx] === 0) {
+    if ((grid[idx] === CELL.UNKNOWN || grid[idx] === CELL.DOT) && solution[idx] === 0) {
       grid[idx] = CELL.MARKED;
       changed.push(idx);
     }
@@ -266,7 +314,7 @@ function checkTerminal(state) {
   if (complete) {
     // Sweep any leftover unknowns to marked for a clean final picture.
     for (let i = 0; i < state.grid.length; i++) {
-      if (state.grid[i] === CELL.UNKNOWN) state.grid[i] = CELL.MARKED;
+      if (state.grid[i] === CELL.UNKNOWN || state.grid[i] === CELL.DOT) state.grid[i] = CELL.MARKED;
     }
     state.status = STATUS.COMPLETE;
     state.reason = REASON.COMPLETED;
@@ -288,6 +336,96 @@ function checkTerminal(state) {
 // Hint — uses the same solver as content validation, seeded for determinism.
 // ---------------------------------------------------------------------------
 
+// Cells every arrangement of `clues` agrees on, given `bits` (-1 unknown, 0 empty, 1 filled).
+// Polynomial (prefix/suffix feasibility), so safe on 50-cell lines. Returns an array of
+// 0 | 1 | 2 (2 = varies), or null when no arrangement fits.
+export function lineForced(clues, bits) {
+  const n = bits.length, k = clues.length;
+  const F = Array.from({ length: k + 1 }, () => new Array(n + 2).fill(false));
+  const G = Array.from({ length: k + 2 }, () => new Array(n + 2).fill(false));
+  F[0][0] = true;
+  for (let i = 1; i <= n; i++) F[0][i] = F[0][i - 1] && bits[i - 1] !== 1;
+  for (let j = 1; j <= k; j++) {
+    const len = clues[j - 1];
+    for (let i = 0; i <= n; i++) {
+      let ok = i > 0 && F[j][i - 1] && bits[i - 1] !== 1;
+      const st = i - len;
+      if (!ok && st >= 0) {
+        let fit = true;
+        for (let x = st; x < i; x++) if (bits[x] === 0) { fit = false; break; }
+        if (fit) ok = st === 0 ? j === 1 : (F[j - 1][st - 1] && bits[st - 1] !== 1);
+      }
+      F[j][i] = ok;
+    }
+  }
+  G[k][n] = true;
+  for (let i = n - 1; i >= 0; i--) G[k][i] = G[k][i + 1] && bits[i] !== 1;
+  for (let j = k - 1; j >= 0; j--) {
+    const len = clues[j];
+    for (let i = n; i >= 0; i--) {
+      let ok = i < n && G[j][i + 1] && bits[i] !== 1;
+      const e = i + len;
+      if (!ok && e <= n) {
+        let fit = true;
+        for (let x = i; x < e; x++) if (bits[x] === 0) { fit = false; break; }
+        if (fit) ok = e === n ? j === k - 1 : (bits[e] !== 1 && G[j + 1][e + 1]);
+      }
+      G[j][i] = ok;
+    }
+  }
+  if (!F[k][n]) return null;
+  const diff = new Array(n + 1).fill(0);
+  for (let j = 0; j < k; j++) {
+    const len = clues[j];
+    for (let s = 0; s + len <= n; s++) {
+      const e = s + len;
+      let fit = true;
+      for (let x = s; x < e; x++) if (bits[x] === 0) { fit = false; break; }
+      if (!fit) continue;
+      const left = s === 0 ? j === 0 : (F[j][s - 1] && bits[s - 1] !== 1);
+      const right = e === n ? j === k - 1 : (bits[e] !== 1 && G[j + 1][e + 1]);
+      if (left && right) { diff[s]++; diff[e]--; }
+    }
+  }
+  const out = new Array(n);
+  let run = 0;
+  for (let i = 0; i < n; i++) {
+    run += diff[i];
+    const canFill = run > 0;
+    let canEmpty = false;
+    if (bits[i] !== 1) for (let j = 0; j <= k && !canEmpty; j++) if (F[j][i] && G[j][i + 1]) canEmpty = true;
+    out[i] = canFill && canEmpty ? 2 : canFill ? 1 : 0;
+  }
+  return out;
+}
+
+// Logic-only: paint cells the clues force and cross the forced-empty ones, using only
+// FILLED cells as knowledge, until nothing more follows. Returns { filled, marked } (cell indexes).
+export function autoForce(state) {
+  const { rows, cols, grid } = state;
+  const filled = [], marked = [];
+  for (let pass = 0; pass < rows + cols; pass++) {
+    let changed = false;
+    const run = (clues, isRow, index) => {
+      const n = isRow ? cols : rows;
+      const at = (i) => (isRow ? index * cols + i : i * cols + index);
+      const bits = [];
+      for (let i = 0; i < n; i++) bits.push(grid[at(i)] === CELL.FILLED ? 1 : -1);
+      const f = lineForced(clues, bits);
+      if (!f) return;
+      for (let i = 0; i < n; i++) {
+        const idx = at(i), g = grid[idx];
+        if (f[i] === 1 && g !== CELL.FILLED) { grid[idx] = CELL.FILLED; filled.push(idx); changed = true; }
+        else if (f[i] === 0 && (g === CELL.UNKNOWN || g === CELL.DOT)) { grid[idx] = CELL.MARKED; marked.push(idx); changed = true; }
+      }
+    };
+    for (let r = 0; r < rows; r++) run(state.rowClues[r], true, r);
+    for (let c = 0; c < cols; c++) run(state.colClues[c], false, c);
+    if (!changed) break;
+  }
+  return { filled, marked };
+}
+
 // Find a logically forced cell from the current *verified* knowledge
 // (FILLED cells only — player marks are advisory and not trusted).
 export function findForcedCell(state) {
@@ -296,23 +434,14 @@ export function findForcedCell(state) {
   for (let i = 0; i < known.length; i++) {
     if (state.grid[i] === CELL.FILLED) known[i] = 1;
   }
-  const tryLine = (clues, bits) => {
-    const forced = new Array(bits.length).fill(null);
-    const count = enumerateLine(clues, bits, (line) => {
-      for (let i = 0; i < line.length; i++) {
-        if (forced[i] === null) forced[i] = line[i];
-        else if (forced[i] !== line[i]) forced[i] = 2; // 2 = varies
-      }
-    }, 2 ** 22);
-    return count > 0 ? forced : null;
-  };
+  const tryLine = (clues, bits) => lineForced(clues, bits);
   for (let r = 0; r < rows; r++) {
     const bits = []; for (let c = 0; c < cols; c++) bits.push(known[r * cols + c]);
     const forced = tryLine(state.rowClues[r], bits);
     if (!forced) continue;
     for (let c = 0; c < cols; c++) {
       const idx = r * cols + c;
-      if (state.grid[idx] === CELL.UNKNOWN && (forced[c] === 0 || forced[c] === 1)) {
+      if ((state.grid[idx] === CELL.UNKNOWN || state.grid[idx] === CELL.DOT) && (forced[c] === 0 || forced[c] === 1)) {
         return { r, c, value: forced[c], via: 'logic' };
       }
     }
@@ -323,7 +452,7 @@ export function findForcedCell(state) {
     if (!forced) continue;
     for (let r = 0; r < rows; r++) {
       const idx = r * cols + c;
-      if (state.grid[idx] === CELL.UNKNOWN && (forced[r] === 0 || forced[r] === 1)) {
+      if ((state.grid[idx] === CELL.UNKNOWN || state.grid[idx] === CELL.DOT) && (forced[r] === 0 || forced[r] === 1)) {
         return { r, c, value: forced[r], via: 'logic' };
       }
     }
@@ -341,7 +470,7 @@ function hintCell(state) {
   const candidates = [];
   for (let i = 0; i < state.grid.length; i++) {
     const isUnresolvedFilled = state.solution[i] === 1 && state.grid[i] !== CELL.FILLED;
-    const isUnknown = state.grid[i] === CELL.UNKNOWN;
+    const isUnknown = state.grid[i] === CELL.UNKNOWN || state.grid[i] === CELL.DOT;
     if (isUnresolvedFilled || isUnknown) candidates.push(i);
   }
   if (!candidates.length) return null;
@@ -382,11 +511,17 @@ export function applyCommand(state, cmd) {
     }
     case 'fill': {
       const idx = cmd.r * cols + cmd.c;
-      if (state.solution[idx] === 1) {
+      if (state.colors && state.solution[idx] === 1 && (cmd.color ?? 1) !== state.colors[idx]) {
+        // A lit cell, but another color: counted, and the cell stays untouched.
+        state.mistakes++;
+        events.push({ type: 'mistake', r: cmd.r, c: cmd.c, reason: 'wrong-color' });
+      } else if (state.solution[idx] === 1) {
         state.grid[idx] = CELL.FILLED;
         state.moves++;
         events.push({ type: 'fill', r: cmd.r, c: cmd.c, correct: true });
-        const marked = propagate(state);
+        const forced = state.constraints.autoForce ? autoForce(state) : null;
+        if (forced && forced.filled.length) events.push({ type: 'autofill', cells: forced.filled.map(i => ({ r: Math.floor(i / cols), c: i % cols })) });
+        const marked = propagate(state).concat(forced ? forced.marked : []);
         if (marked.length) {
           events.push({
             type: 'propagate',
@@ -408,6 +543,14 @@ export function applyCommand(state, cmd) {
       state.grid[cmd.r * cols + cmd.c] = CELL.MARKED;
       state.moves++; state.turn++;
       events.push({ type: 'mark', r: cmd.r, c: cmd.c });
+      checkTerminal(state);
+      if (state.status !== STATUS.ACTIVE) events.push({ type: 'terminal', status: state.status, reason: state.reason });
+      return { ok: true, events };
+    }
+    case 'dot': {
+      state.grid[cmd.r * cols + cmd.c] = CELL.DOT;
+      state.moves++; state.turn++;
+      events.push({ type: 'dot', r: cmd.r, c: cmd.c });
       checkTerminal(state);
       if (state.status !== STATUS.ACTIVE) events.push({ type: 'terminal', status: state.status, reason: state.reason });
       return { ok: true, events };
@@ -536,7 +679,45 @@ export function enumerateLine(clues, bits, cb, budget = 1 << 22) {
 
 // Full solver with propagation + bounded backtracking.
 // Returns { solutions: 0|1|2 (2 = "2 or more"), solvedGrid, depth, guesses }.
+// Boards past 15 on a side: the same search with the polynomial line solver (lineForced) in place of
+// enumeration, so 50-cell lines are cheap. Budget counts line solves.
+function solveLarge(solution_unknown, rows, cols, rowClues, colClues, nodeBudget) {
+  let work = 0, guesses = 0, maxDepth = 0, solutions = 0, solvedGrid = null, exhausted = false;
+  const budget = Math.max(nodeBudget, 200000) / 8;
+  const propagateAll = (g) => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let isRow = 1; isRow >= 0; isRow--) {
+        const lines = isRow ? rows : cols, n = isRow ? cols : rows;
+        for (let li = 0; li < lines; li++) {
+          if (++work > budget) { exhausted = true; return -2; }
+          const at = (i) => (isRow ? li * cols + i : i * cols + li);
+          const bits = new Array(n);
+          for (let i = 0; i < n; i++) bits[i] = g[at(i)];
+          const f = lineForced(isRow ? rowClues[li] : colClues[li], bits);
+          if (!f) return -1;
+          for (let i = 0; i < n; i++) if (g[at(i)] === -1 && f[i] !== 2) { g[at(i)] = f[i]; changed = true; }
+        }
+      }
+    }
+    return 0;
+  };
+  const dfs = (g, depth) => {
+    if (solutions >= 2 || exhausted) return;
+    maxDepth = Math.max(maxDepth, depth);
+    if (propagateAll(g) !== 0) return;
+    const u = g.indexOf(-1);
+    if (u === -1) { solutions++; if (!solvedGrid) solvedGrid = g.slice(); return; }
+    guesses++;
+    for (const v of [1, 0]) { const g2 = g.slice(); g2[u] = v; dfs(g2, depth + 1); if (solutions >= 2 || exhausted) return; }
+  };
+  dfs(solution_unknown.slice(), 0);
+  return { solutions: exhausted && solutions < 2 ? (solutions === 1 ? 2 : 0) : solutions, solvedGrid, depth: maxDepth, guesses };
+}
+
 export function solve(solution_unknown, rows, cols, rowClues, colClues, nodeBudget = 60000) {
+  if (rows > 15 || cols > 15) return solveLarge(solution_unknown, rows, cols, rowClues, colClues, nodeBudget);
   const grid = solution_unknown.slice(); // -1/0/1
   let nodes = 0;
   let guesses = 0;

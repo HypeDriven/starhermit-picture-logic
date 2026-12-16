@@ -4,7 +4,7 @@
 import {
   CELL, STATUS, REASON, createState, serialize, deserialize, stateHash,
   validate, applyCommand, legalTargets, scoreComponents, compareResults,
-  lineClues, computeClues, solvePuzzle, createReplayEnvelope, replayRecord,
+  lineClues, computeClues, completedClues, solvePuzzle, createReplayEnvelope, replayRecord,
   validateReplay, findForcedCell,
 } from '../js/rules.js';
 import {
@@ -46,6 +46,21 @@ eq(st.filledCount, 13, 'filled count');
 const round = deserialize(serialize(st));
 eq(stateHash(round), stateHash(st), 'serialize roundtrip hash');
 eq(round.constraints.allowUndo, true, 'constraints defaulted');
+
+section('individual clue completion');
+const clueState = createState(spec5);
+applyCommand(clueState, { type: 'fill', r: 0, c: 3 });
+eq(JSON.stringify(completedClues(clueState, true, 0)), '[false,false]', 'a partial run leaves both numbers open');
+applyCommand(clueState, { type: 'fill', r: 0, c: 4 });
+eq(JSON.stringify(completedClues(clueState, true, 0)), '[false,true]', 'only the second of two equal row runs is done');
+eq(clueState.grid[2], CELL.UNKNOWN, 'completing one run leaves the rest of the row open');
+applyCommand(clueState, { type: 'fill', r: 1, c: 4 });
+applyCommand(clueState, { type: 'mark', r: 3, c: 4 });
+const restoredClues = deserialize(serialize(clueState));
+eq(JSON.stringify(completedClues(restoredClues, false, 4)), '[true,false]', 'resume retains only the completed column run');
+applyCommand(restoredClues, { type: 'fill', r: 0, c: 0 });
+applyCommand(restoredClues, { type: 'fill', r: 0, c: 1 });
+eq(JSON.stringify(completedClues(restoredClues, true, 0)), '[true,true]', 'every number strikes once all row runs are done');
 
 // ---------------------------------------------------------------------------
 section('legal actions & invalid reasons');
@@ -267,7 +282,23 @@ section('daily & challenge specs');
   eq(validatePuzzle(pc.rows, pc.cols, pc.solution), null, 'challenge puzzle valid');
   eq(challengeSpecs('week-1')[0].seed, ch[0].seed, 'weekly challenge stable');
   ok(challengeSpecs('week-2')[0].seed !== ch[0].seed, 'next week differs');
-  ok(PRACTICE_PRESETS.length === 4, 'practice presets');
+  ok(PRACTICE_PRESETS.length === 5, 'practice presets');
+}
+
+// ---------------------------------------------------------------------------
+section('large boards (past 15 on a side)');
+{
+  for (const n of [20, 30]) {
+    const a = generatePuzzle({ seed: 99, rows: n, cols: n, density: 0.62 });
+    const b = generatePuzzle({ seed: 99, rows: n, cols: n, density: 0.62 });
+    ok(!a.fallback, `${n}×${n} is generated, not a fallback`);
+    eq(a.solution.join(''), b.solution.join(''), `${n}×${n} deterministic`);
+    const { rowClues, colClues } = computeClues(a.solution, n, n);
+    // Plain line logic alone solves it, so it has exactly one solution and needs no guessing.
+    const r = solvePuzzle(n, n, rowClues, colClues, 200000);
+    eq(r.solutions, 1, `${n}×${n} unique`);
+    eq(r.guesses, 0, `${n}×${n} needs no guessing`);
+  }
 }
 
 // ---------------------------------------------------------------------------

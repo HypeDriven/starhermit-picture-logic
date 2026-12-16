@@ -46,6 +46,8 @@ export function emptyProgress() {
     leaderboard: [],           // local score board entries (top 50)
     lastSnapshot: null,        // last safe in-progress solo snapshot
     excludedDailies: [],       // defective days marked excluded from ranking
+    trophies: {},              // 'YYYY-MM' -> ISO time the month's dailies were all finished
+    gallery: [],               // solved pictures, newest last: { id, name, rows, cols, solution, theme, mode, date }
   };
 }
 
@@ -57,8 +59,8 @@ export function defaultSave() {
 export function normalizeProgress(raw) {
   const p = obj(raw) ? clone(raw) : {};
   const out = { ...emptyProgress(), ...p };
-  for (const k of ['journey', 'lessons', 'dailies', 'challenges', 'achievements']) out[k] = obj(out[k]) || {};
-  for (const k of ['dailyDates', 'leaderboard', 'excludedDailies']) out[k] = arr(out[k]);
+  for (const k of ['journey', 'lessons', 'dailies', 'challenges', 'achievements', 'trophies']) out[k] = obj(out[k]) || {};
+  for (const k of ['dailyDates', 'leaderboard', 'excludedDailies', 'gallery']) out[k] = arr(out[k]);
   for (const k of ['practicePlays', 'completions', 'cleanStreak', 'bestCleanStreak']) out[k] = num(out[k]);
   out.lastSnapshot = obj(out.lastSnapshot);
   return out;
@@ -103,6 +105,11 @@ export function mergeProgress(remote, local) {
   for (const [k, v] of Object.entries(o(l.achievements))) {
     achievements[k] = achievements[k] && String(achievements[k]) < String(v) ? achievements[k] : v;
   }
+  const trophies = { ...o(r.trophies) };
+  for (const [k, v] of Object.entries(o(l.trophies))) trophies[k] = trophies[k] && String(trophies[k]) < String(v) ? trophies[k] : v;
+  const galleryById = new Map();
+  for (const e of [...arr(r.gallery), ...arr(l.gallery)]) if (obj(e) && typeof e.id === 'string') galleryById.set(e.id, e);
+  const gallery = [...galleryById.values()].sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(-GALLERY_MAX);
   const seen = new Set();
   const leaderboard = [...arr(l.leaderboard), ...arr(r.leaderboard)]
     .filter((e) => { const k = JSON.stringify(e); if (seen.has(k)) return false; seen.add(k); return true; })
@@ -111,7 +118,7 @@ export function mergeProgress(remote, local) {
     ...r, ...l,
     journey,
     lessons: { ...o(r.lessons), ...o(l.lessons) },
-    dailies, challenges, achievements, leaderboard,
+    dailies, challenges, achievements, leaderboard, trophies, gallery,
     practicePlays: Math.max(num(r.practicePlays), num(l.practicePlays)),
     completions: Math.max(num(r.completions), num(l.completions)),
     cleanStreak: num(l.cleanStreak),
@@ -135,10 +142,10 @@ export function sameSave(a, b) {
 // --- the game's own options (the browser build's settings the runtime does not own) -----------
 export const THEME_IDS = ['dawn-garden', 'tide-glass', 'ember-night', 'moss-archive', 'snow-signal'];
 export const PALETTES = ['standard', 'cvd'];
-export const DEFAULT_OPTIONS = { theme: 'dawn-garden', palette: 'standard', leftHanded: false, holdToMark: false, captions: true, inputMode: 'fill' };
+export const DEFAULT_OPTIONS = { theme: 'dawn-garden', palette: 'standard', leftHanded: false, holdToMark: false, captions: true, autoForce: false, pinClues: true, inputMode: 'fill' };
 export const OPTION_KEYS = Object.keys(DEFAULT_OPTIONS);
 /** Every key the browser build mirrored to the account's settings KV (store.js DEFAULT_SETTINGS). */
-export const BROWSER_KEYS = ['theme', 'palette', 'graphics', 'reducedMotion', 'highContrast', 'largeText', 'leftHanded', 'holdToMark',
+export const BROWSER_KEYS = ['theme', 'palette', 'graphics', 'reducedMotion', 'highContrast', 'largeText', 'leftHanded', 'holdToMark', 'autoForce', 'pinClues',
   'captions', 'volumes', 'muted', 'inputMode', 'gamepadMap', 'consentTelemetry', 'profileName', 'tutorialsDone', 'quality'];
 
 /** The valid options in `raw` (others left out). */
@@ -147,8 +154,8 @@ export function pickOptions(raw) {
   const out = {};
   if (THEME_IDS.includes(r.theme)) out.theme = r.theme;
   if (PALETTES.includes(r.palette)) out.palette = r.palette;
-  for (const k of ['leftHanded', 'holdToMark', 'captions']) if (typeof r[k] === 'boolean') out[k] = r[k];
-  if (r.inputMode === 'fill' || r.inputMode === 'mark') out.inputMode = r.inputMode;
+  for (const k of ['leftHanded', 'holdToMark', 'captions', 'autoForce', 'pinClues']) if (typeof r[k] === 'boolean') out[k] = r[k];
+  if (r.inputMode === 'fill' || r.inputMode === 'mark' || r.inputMode === 'dot') out.inputMode = r.inputMode;
   return out;
 }
 
@@ -190,6 +197,20 @@ export function journeyUnlocked(p, index, stages) {
   return !!(prev && prev.completed);
 }
 
+export const PACK_SIZE = 8;
+/** A pack (a journey chapter of PACK_SIZE stages) opens when the one before it has PACK_OPEN_AT stages finished. */
+export const PACK_OPEN_AT = 6;
+export function packUnlocked(p, pack, stages) {
+  if (pack <= 0) return true;
+  let done = 0;
+  for (let i = (pack - 1) * PACK_SIZE; i < pack * PACK_SIZE && i < stages.length; i++) if (p.journey[stages[i].id]?.completed) done++;
+  return done >= PACK_OPEN_AT;
+}
+/** Any stage of an unlocked pack may be opened, in any order (the pack map); the journey's own frontier stays open too. */
+export function stageOpen(p, index, stages) {
+  return journeyUnlocked(p, index, stages) || packUnlocked(p, Math.floor(index / PACK_SIZE), stages);
+}
+
 export function recordDaily(p, dateKey, entry) {
   const prev = p.dailies[dateKey];
   if (!prev || entry.score > prev.score) p.dailies[dateKey] = entry;
@@ -197,6 +218,36 @@ export function recordDaily(p, dateKey, entry) {
     p.dailyDates.push(dateKey);
     p.dailyDates.sort();
   }
+}
+
+/** Days in a 'YYYY-MM' (UTC) month. */
+export function monthDays(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+/** Daily pictures finished in a 'YYYY-MM' month: { done, total }. */
+export function dailyMonth(p, month) {
+  return { done: p.dailyDates.filter((d) => d.startsWith(month + '-')).length, total: monthDays(month) };
+}
+
+/** Awards the month's trophy once every day's daily is finished. Idempotent: true when newly awarded. */
+export function awardTrophy(p, month, nowIso) {
+  if (p.trophies[month]) return false;
+  const m = dailyMonth(p, month);
+  if (m.done < m.total) return false;
+  p.trophies[month] = nowIso;
+  return true;
+}
+
+export const GALLERY_MAX = 200;
+
+/** Keeps a solved picture in the gallery (one entry per puzzle id, newest last, capped). */
+export function recordGallery(p, entry) {
+  const i = p.gallery.findIndex((e) => e.id === entry.id);
+  if (i >= 0) p.gallery.splice(i, 1);
+  p.gallery.push(entry);
+  while (p.gallery.length > GALLERY_MAX) p.gallery.shift();
 }
 
 export function dailyStreak(p, todayKey) {

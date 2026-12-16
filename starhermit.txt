@@ -12,8 +12,8 @@ cover=cover.jpg
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.62.0
+engine.minor=62
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto
@@ -31,12 +31,18 @@ control.cursor_left=ArrowLeft | Move cursor left
 control.cursor_right=ArrowRight | Move cursor right
 control.fill=Enter+NumpadEnter+Space+KeyZ | Fill cell
 control.mark=KeyX+KeyM | Mark cell
+control.dot=KeyD | Dot cell (maybe)
 control.clear=KeyC+Backspace+Delete | Clear cell
 engine.group.hint=Round
 control.hint=KeyH | Hint
 control.undo=KeyU | Undo
+control.redo=KeyY | Redo
+control.lock=KeyL | Lock the board
+control.revert=KeyB | Revert to the lock
 control.pause=KeyP+Escape | Pause / back
 control.camera=KeyR | Reset camera
+control.zoom_in=Equal+NumpadAdd | Zoom in
+control.zoom_out=Minus+NumpadSubtract | Zoom out
 
 # Gamepad defaults (the browser build's gamepad map: A fills, X marks, Y
 # hints, LB undoes, Start pauses, Back resets the camera; the D-pad or left
@@ -52,6 +58,7 @@ engine.gamepad.mark=West
 engine.gamepad.clear=East
 engine.gamepad.hint=North
 engine.gamepad.undo=LeftShoulder
+engine.gamepad.redo=RightShoulder
 engine.gamepad.pause=Start
 engine.gamepad.camera=Select
 

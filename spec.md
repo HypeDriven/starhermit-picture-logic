@@ -4,7 +4,7 @@
 **Game index:** 35
 **Genre:** Constraint picture puzzle (nonogram)
 **Players:** 1 player; asynchronous score comparison
-**Runtime:** a StarHermit engine script game (engine 1.55.0, host API 1.55, `engine.minor=55`), played natively by the StarHermit client and in browsers by the engine's web runtime
+**Runtime:** a StarHermit engine script game (engine 1.62.0, host API 1.62, `engine.minor=62`), played natively by the StarHermit client and in browsers by the engine's web runtime
 **Targets:** desktop, phones and tablets, portrait and landscape
 
 ## 1. Product vision
@@ -42,7 +42,7 @@ Track clean completion and hint usage; logical puzzles must have a unique soluti
 - **Learn:** interactive lessons introduce one rule at a time and require the player to perform the action.
 - **Journey:** authored progression with gradually combined mechanics and periodic mastery stages.
 - **Daily:** one shared seed and ruleset per UTC day, synchronized to platform time.
-- **Practice:** selectable difficulty, restart, undo where rules permit, and no effect on competitive rating.
+- **Practice:** selectable difficulty, restart, undo, redo and the assumption lock where rules permit (Redo walks forward through undone actions until the next action; Lock saves the current marks and Revert jumps back to them, releasing the lock, and is itself undoable; the same buttons — tray and rail — and keys appear in every unranked mode, and the lock persists in the resume snapshot; ranked and challenge rounds with no undo have none of them), and no effect on competitive rating.
 - **Challenge:** constrained goals such as move limits, speed targets, altered layouts, or restricted tools.
 - **Score chase:** asynchronous global and friends comparisons using validated seeds and rulesets.
 
@@ -67,14 +67,18 @@ The screens are immediate-mode `starhermit:ui`, drawn every frame by `native/scr
 ### Screens
 
 - **Title:** version line, the two-colour logo, tagline, **Play**, **Resume {label} ({time})** when a safe snapshot exists, the four home cards (Daily Glow with today's score, Journey with stages lit, Learn, Score Chase), Settings, How to play, **Invite a friend** (signed in) or **Sign in with StarHermit** (signed out), and the profile line (name · saved on this device · connected / offline · cloud state). With Board detail on (Balanced and up) a faint glowing cell grid lies behind it, drifting slowly with ambient motion.
-- **Choose a mode:** Learn, Journey, Daily Glow (ranked), Practice, Challenge (ranked), Score Chase.
-- **Journey:** 40 stages in a grid with stars (☆☆☆–★★★), gold-bordered mastery stages, locked stages disabled; a “{done} / {total} done” badge.
+- **Choose a mode:** Learn, Journey, Daily Glow (ranked), Practice, Challenge (ranked), Postcards, Build a picture, Score Chase.
+- **Postcards:** six authored 12×12 pictures (`js/postcards.js`: winter, spring, summer, autumn and the two colored ones; each with a unique solution and its own theme), listed with a Solved/Unsolved badge. A solved postcard shows its greeting on the results screen and hangs in the Gallery. Unranked; no leaderboard entry.
+- **Colored pictures:** two postcards (Color Garden, Color Harbor) use up to three palette colors (red, yellow, green). Touching cells of a colored board always share a color, so each colored run is a plain run and line logic alone proves the picture unique. Each clue number is drawn in its run's color; palette buttons in the tray choose the color a fill paints (the choice resets to the first color on a new board); filling a lit cell in the wrong color counts a mistake and leaves the cell as it was; lit cells show their own color and the bloom follows. Saved in the snapshot with the state's `colors`.
+- **Build a picture:** a 6×6, 8×8 or 10×10 paint grid (tap a cell to toggle it). Play this picture writes the clues from the painting and starts a round on it, provided the clues have exactly one solution (otherwise a toast asks for a change); Clear empties the grid. A built round is unranked, does not count toward completions or the local board, and the solved picture is kept in the Gallery.
+- **Journey (pack map):** the 40 stages sit in five themed packs (the five chapters, one theme each) shown as tabs with their finished count (n/8); the tab holding the first unfinished open stage is shown first. A pack opens when six stages of the one before it are finished; any stage of an open pack may be played in any order (the stage after the last finished one stays open too). A size filter (All / Small ≤8 / Medium 9–12 / Large ≥13 on the longer side) narrows the grid. Each stage button shows its number, stars (☆☆☆–★★★) and size; gold-bordered mastery stages, locked stages disabled; a “{done} / {total} done” badge.
 - **Practice:** the four presets (Calm 8×8, Steady 10×10, Bold 12×12, Peak 15×15) with personal bests, and a custom seed (text field, board size, **Grow**).
 - **Challenges:** the four weekly constrained boards with their rules and bests; a “ranked · week-N” badge.
 - **Learn:** the five lessons with a “done” badge.
 - **Score Chase:** today's board (signed in: the high-score leaderboard, read-only; otherwise this device's Daily result), the streak, the local bests (top 15 of 50) and the six achievements.
-- **How to play:** the rule paragraph and cards, and the controls with the effective keys and pad controls (the runtime's rebinds included).
-- **Settings:** display name (guests; signed in the account name is shown), Theme, Palette (standard / colour-vision safe), **Open Options** and **Key bindings** (the runtime's Options: sound, graphics, language, larger text, high contrast, reduced motion, rebinding), Captions, Left-handed tray, Hold to mark, Replay tutorials (reset lesson completion), Done. Opened from the pause sheet, Back returns to it.
+- **Gallery:** every revealed picture (any mode but lessons) is kept — one per puzzle, newest first, the last 200 — as a lit-cell thumbnail card with its name, size, mode and date; reached from the title screen. Score Chase also shows **Daily trophies**: this month's progress (n of N dailies finished, UTC) and each earned month; finishing a daily on every day of a month awards that month's trophy and announces it on the results. Both are part of the save document (`gallery`, `trophies`; merged by id and union across devices).
+- **How to play:** the rule paragraph and cards, **Solving techniques** (four cards — overlapping runs, edge clues, full lines, finished runs — each with a one-line before → after diagram drawn in the board's colours), and the controls with the effective keys and pad controls (the runtime's rebinds included).
+- **Settings:** display name (guests; signed in the account name is shown), Theme, Palette (standard / colour-vision safe), **Open Options** and **Key bindings** (the runtime's Options: sound, graphics, language, larger text, high contrast, reduced motion, rebinding), Captions, Left-handed tray, Hold to mark, **Fill forced cells** (off by default; in Journey and Practice every correct fill also lights the cells the clues force and crosses the forced-empty ones, line by line to a fixpoint, using only lit cells as knowledge and never the answer; recorded in the round's constraints so replays reproduce it), Replay tutorials (reset lesson completion), Done. Opened from the pause sheet, Back returns to it.
 - **Play:** the HUD (Puzzle — session label and picture name, Time — counting down under a time limit, red under 20 s, Mistakes — n or n/max, red at max − 1, Moves — n or n/limit, Lit %, Pause), on wide windows the left rail (Objective with the constraints, Par, Seed · size · name) and the right rail (Mode Fill / Mark ✕, Hint, Undo, Reset camera), the tray (▮ Fill / ✕ Mark, 💡 Hint, ↩ Undo, ◎ Reset camera; Undo and Hint disabled where the rules forbid them), the 3 · 2 · 1 · Glow countdown (Glow alone with reduced motion), the lesson banner and toasts.
 - **Pause sheet:** Resume, Restart puzzle, Settings, How to play, Leave puzzle (Escape or the pause key also resumes).
 - **Preparing the board…:** shown while a Daily, Practice or Challenge board is generated (Cancel).
@@ -82,7 +86,7 @@ The screens are immediate-mode `starhermit:ui`, drawn every frame by `native/scr
 
 ### Board overlay
 
-Over the projected board the overlay draws the run clues beside each row and above each column (0 for an empty line; done lines in the accent colour, struck through; the cursor's row and column highlighted), a ✕ on crossed cells, an outline on lit cells, the hover wash and the cell cursor. Every cell is a named target for screen readers and play scripts (“Row 1, column 2, unknown / lit / crossed”). The clue size follows the old `clamp(10px, 2.4vmin, 17px)`; the camera fit reserves the row clues' width and pans the board right when the left margin is too narrow.
+Over the projected board the overlay draws the run clues beside each row and above each column (0 for an empty line; each finished run struck through in the accent colour as soon as it is fully lit; the cursor's row and column highlighted), a ✕ on crossed cells, an outline on lit cells, the hover wash and the cell cursor. Every cell is a named target for screen readers and play scripts (“Row 1, column 2, unknown / lit / crossed”). The clue size follows the old `clamp(10px, 2.4vmin, 17px)`; the camera fit reserves the row clues' width and pans the board right when the left margin is too narrow.
 
 ### Layouts
 
@@ -90,9 +94,10 @@ Picked by the window's logical size: **wide** (≥ 1024 px and taller than 480: 
 
 ### Input
 
+- **Zoom (big boards):** pinch with two fingers (the engine's pinch gesture; the midpoint pans), the mouse wheel (toward the pointer), Zoom in / Zoom out keys (= / −, numpad ±) and the rail's ＋ − buttons zoom the board from the whole-board framing up to 6×; keyboard cursor moves recentre the view while zoomed; Reset camera restores the framing. On boards past 225 cells, or while zoomed, a touch waits 90 ms before acting so a second finger can start a pinch instead of painting. **Pin clue bars when zoomed** (Settings, on by default) holds the row and column clues on the playfield's left and top edges, over an opaque strip, while the cells scroll beneath them; cells under the strip or off the playfield are neither drawn nor given targets.
 - **Pointer / touch:** a press on a cell applies the current mode (Fill or Mark; marking a crossed cell clears it); the right mouse button marks; dragging paints the same action across cells, each cell once per stroke; with Hold to mark, a touch held 380 ms on a cell crosses it, a quick tap fills, a drag before then paints fills. Hovering a cell shows the ring and the fill / mark ghost.
-- **Keyboard** (`control.*`, rebindable in the runtime's Options): arrows move the cursor (wrapping), Enter / Space / Z fill, X / M mark, C / Backspace / Delete clear, H hint, U undo, P / Escape pause (Escape is Back on menu screens), R reset camera. Screens open with their first control focused for keyboard and pad players (no ring after touch).
-- **Gamepad** (`engine.gamepad.*`): D-pad or left stick moves the cursor, South fills, West marks, East clears, North hints, the left shoulder undoes, Start pauses, Select resets the camera; the runtime's focus navigation drives the menus.
+- **Keyboard** (`control.*`, rebindable in the runtime's Options): arrows move the cursor (wrapping), Enter / Space / Z fill, X / M mark, C / Backspace / Delete clear, H hint, U undo, Y redo, L lock the board, B revert to the lock, P / Escape pause (Escape is Back on menu screens), R reset camera. Screens open with their first control focused for keyboard and pad players (no ring after touch).
+- **Gamepad** (`engine.gamepad.*`): D-pad or left stick moves the cursor, South fills, West marks, East clears, North hints, the left shoulder undoes, the right shoulder redoes, Start pauses, Select resets the camera; the runtime's focus navigation drives the menus.
 
 ### Accessibility
 
@@ -135,7 +140,7 @@ The round's authoritative clock is the runtime's fixed steps (60 Hz): 500 ms tic
 
 ## 6. StarHermit integration
 
-- **Manifest** (`starhermit.txt`): `launch=index.html` (the engine's web loader from `npm run package`), `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities platform, storage, clipboard, `server=score-script.js`, `control.*` and `engine.gamepad.*` for every action.
+- **Manifest** (`starhermit.txt`): `launch=index.html` (the engine's web loader from `npm run package`), `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities platform, storage, clipboard, `server=score-script.js`, `control.*` and `engine.gamepad.*` for every action.
 - **Save** (`starhermit:storage` saves, schema 1, device and cloud): `{ v, progress, name }`; another device's save merges on a conflict (`mergeSave`: journey records keep the most stars, best score and fastest time; dailies and challenges the better score; lessons, achievements (earliest date), daily dates and excluded dailies unioned; the local board merged to its top 50; completions, practice plays and best clean streak the larger; this device's clean streak, in-progress snapshot and name). The browser build's cloud slot (`game:<slug>`, `{ savedAt, settings, progress }`) shows as foreign: its progress, display name and game options are merged in and the slot is replaced once.
 - **Options** (engine settings, synced): theme, palette, leftHanded, holdToMark, captions, inputMode. The browser build's settings KV keys are adopted where they are game options (unless set here since), then all of them (and `ui.*`) are removed; volumes, mute, graphics, reduced motion, contrast, larger text, gamepad map and language are the runtime's Options.
 - **Clock:** the Daily date and the Challenge week come from the platform's clock (`serverNow`), else the device's UTC date.
@@ -145,17 +150,17 @@ The round's authoritative clock is the runtime's fixed steps (60 Hz): 500 ms tic
 
 ## 7. Content and retention
 
-40 Journey stages in five chapters (5×5 to 15×15, a gold mastery stage every eighth without hints), the Daily Glow (one seed per UTC day, no undo, ranked), four Practice presets plus custom seeds, four weekly Challenges (Blitz Lamp 150 s limit, Steady Hand 3 mistakes, Silent Marks no marks or hints, Counted Steps 78 moves), five lessons, six achievements, five themes.
+40 Journey stages in five chapters (5×5 to 15×15, a gold mastery stage every eighth without hints), the Daily Glow (one seed per UTC day, no undo, ranked), five Practice presets (the 25×25 Grand among them) plus custom seeds up to 50×50, four weekly Challenges (Blitz Lamp 150 s limit, Steady Hand 3 mistakes, Silent Marks no marks or hints, Counted Steps 78 moves), five lessons, six achievements, five themes.
 
 ## 8. Checks
 
-- `npm test`: the rules and content suite (273 checks), the submission contracts, `tests/content.test.mjs`, `tests/progress.test.mjs`, `tests/i18n.test.mjs`, and `tests/native.mjs`: the web index matches the files, `tsc`, `starhermit check` with zero warnings, and the play scripts in `tests/native/` as signed-out render checks — `journey-1.play` and `learn-phone.play` (generated by `tools/gen-plays.mjs` from the rules), `landscape.play` (phone landscape, DPR 3: a worker-generated Practice board, mark, hint, a swiped stroke, pause, the docked lesson banner) and `keys-daily.play` (the menus and today's Daily by keys, solved with the hint key, to its results).
+- `npm test`: the rules and content suite, the submission contracts, `tests/content.test.mjs`, `tests/progress.test.mjs`, `tests/i18n.test.mjs`, and `tests/native.mjs`: the web index matches the files, `tsc`, `starhermit check` with zero warnings, and the play scripts in `tests/native/` as signed-out render checks — `journey-1.play` and `learn-phone.play` (generated by `tools/gen-plays.mjs` from the rules), `landscape.play` (phone landscape, DPR 3: a worker-generated Practice board, mark, hint, a swiped stroke, pause, the docked lesson banner), `clue-resume-landscape.play` (landscape touch marks and fills, a single struck clue, pause and save restoration), and `keys-daily.play` (the menus and today's Daily by keys, solved with the hint key, to its results).
 - `npm run test:browser`: `tools/browser-play.mjs` plays the packaged loader in Chrome on the GPU at desktop, phone (DPR 3) and landscape (DPR 3) through the page's accessibility mirror, failing on console errors.
 - `npm run package` after every change (the web runtime refuses a stale `starhermit-files.json`).
 
 ## 9. Port differences and known limitations
 
-- The flat no-WebGL fallback board, the graphics context-loss rebuild and the in-game Graphics, Sound and Language panels are the runtime's concern now; per-effect graphics overrides are not offered (the Options choose a level).
+- The runtime handles graphics context loss and provides the Graphics, Sound and Language panels.
 - The in-game gamepad button remapping became the runtime's rebinding (Settings › Key bindings).
 - Anonymous telemetry (sent only to the old dev server) and the dev `server.js` with its replay-validated local boards are gone; the high-score post stays range-checked by `score-script.js` (server-side replay validation is not built, per the leaderboard policy for solo boards).
 - Guests' old browser localStorage progress does not migrate (signed-in cloud progress does).
@@ -172,9 +177,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 Cosmetic particle emitters use native GPU particles with automatic CPU fallback on devices or graphics tiers without GPU particle support.
 
-## Engine 1.55.0
+## Engine graphics and startup
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+
+Host API 1.57 enables the engine's Auto and Custom graphics modes. Auto can start from a platform recommendation when available and adjusts resolution based on measured rendering load. Custom offers engine controls for individual effects and render scale. The engine manages sharing of performance data through Options › Online.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -191,3 +198,7 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
 On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+
+## Large boards
+
+Practice sizes run 8, 10, 12, 15, 20, 25, 30, 40 and 50 (custom seed) and the Grand preset is 25×25. A board past 15 on a side is generated by repairing a mirrored picture (`repairForLogic`, `js/content.js`) until plain line logic alone solves it, which proves a unique solution and means no guessing; the line solver (`lineForced`, `js/rules.js`) is polynomial, so 50-cell lines are cheap. A 50×50 board takes a few seconds in the generator worker ("Preparing…"). Above 900 cells the per-cell accessibility targets exist only while zoomed.

@@ -84,3 +84,38 @@ test('journey stars, daily streaks, achievements and the local board', () => {
   assert.equal(p.leaderboard[0].score, 59);
   assert.equal(P.practiceBests(p)['practice-calm'], 59);
 });
+
+test('monthly daily trophy: awarded once every day of the month is finished', () => {
+  const p = P.emptyProgress();
+  assert.equal(P.monthDays('2026-02'), 28);
+  assert.equal(P.monthDays('2028-02'), 29);
+  for (let d = 1; d <= 27; d++) P.recordDaily(p, `2026-02-${String(d).padStart(2, '0')}`, { score: 1, mistakes: 0, elapsedMs: 1, seed: 'a' });
+  assert.deepEqual(P.dailyMonth(p, '2026-02'), { done: 27, total: 28 });
+  assert.equal(P.awardTrophy(p, '2026-02', 'x'), false);
+  P.recordDaily(p, '2026-02-28', { score: 1, mistakes: 0, elapsedMs: 1, seed: 'a' });
+  assert.equal(P.awardTrophy(p, '2026-02', '2026-02-28T00:00:00Z'), true);
+  assert.equal(P.awardTrophy(p, '2026-02', 'later'), false);
+  assert.ok(P.mergeProgress(p, P.emptyProgress()).trophies['2026-02']);
+});
+
+test('gallery keeps one entry per picture, newest last, capped, merged by id', () => {
+  const p = P.emptyProgress();
+  const e = (id, date) => ({ id, name: 'Lantern Fox', rows: 2, cols: 2, solution: '1001', mode: 'practice', date });
+  P.recordGallery(p, e('a', '2026-01-01')); P.recordGallery(p, e('b', '2026-01-02')); P.recordGallery(p, e('a', '2026-01-03'));
+  assert.deepEqual(p.gallery.map((x) => x.id), ['b', 'a']);
+  for (let i = 0; i < P.GALLERY_MAX + 5; i++) P.recordGallery(p, e('g' + i, '2026-02-01'));
+  assert.equal(p.gallery.length, P.GALLERY_MAX);
+  const other = P.emptyProgress(); P.recordGallery(other, e('zz', '2026-03-01'));
+  assert.ok(P.mergeProgress(p, other).gallery.some((x) => x.id === 'zz'));
+});
+
+test('pack map: a pack opens with six of the previous one finished; open packs play in any order', () => {
+  const p = P.emptyProgress();
+  const stages = Array.from({ length: 16 }, (_, i) => ({ id: `s${i}` }));
+  assert.ok(P.packUnlocked(p, 0, stages) && !P.packUnlocked(p, 1, stages));
+  assert.ok(P.stageOpen(p, 5, stages) && !P.stageOpen(p, 8, stages));
+  for (let i = 0; i < 5; i++) p.journey[`s${i}`] = { completed: true };
+  assert.ok(!P.packUnlocked(p, 1, stages));
+  p.journey.s6 = { completed: true };
+  assert.ok(P.packUnlocked(p, 1, stages) && P.stageOpen(p, 15, stages));
+});

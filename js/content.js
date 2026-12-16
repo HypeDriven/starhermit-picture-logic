@@ -4,7 +4,7 @@
 'use strict';
 
 import { Rng, fnv1a } from './prng.js';
-import { computeClues, solvePuzzle } from './rules.js';
+import { computeClues, solvePuzzle, lineForced } from './rules.js';
 
 export const CONTENT_VERSION = 1;
 
@@ -118,6 +118,7 @@ export function validatePuzzle(rows, cols, solution, opts = {}) {
     for (let r = 0; r < rows; r++) if (solution[r * cols + c]) { any = true; break; }
     if (!any) return 'empty-col';
   }
+  if (opts.logicSolved) return null; // line logic alone solved it (repairForLogic): unique by construction
   const { rowClues, colClues } = computeClues(solution, rows, cols);
   const budget = opts.nodeBudget ?? 120000;
   const res = solvePuzzle(rows, cols, rowClues, colClues, budget);
@@ -142,8 +143,50 @@ export function measureDifficulty(rows, cols, solution) {
 
 // Seeded, retrying generator. Deterministic: same (seed, params) → same puzzle
 // or the same recorded defect. Difficulty is tuned through size + density.
+// Large boards (past 15 on a side): a random picture almost never has one solution, so ambiguous
+// cells are flipped (in the picture, hence in its clues) until plain line logic solves it outright,
+// which also proves it unique and makes it playable without guessing.
+function repairForLogic(arng, rows, cols, sol) {
+  for (let iter = 0; iter < 4 * (rows + cols) * 4; iter++) {
+    const { rowClues, colClues } = computeClues(sol, rows, cols);
+    const g = new Array(rows * cols).fill(-1);
+    let changed = true, bad = false;
+    while (changed && !bad) {
+      changed = false;
+      for (let isRow = 1; isRow >= 0 && !bad; isRow--) {
+        const lines = isRow ? rows : cols, n = isRow ? cols : rows;
+        for (let li = 0; li < lines; li++) {
+          const at = (i) => (isRow ? li * cols + i : i * cols + li);
+          const bits = new Array(n);
+          for (let i = 0; i < n; i++) bits[i] = g[at(i)];
+          const f = lineForced(isRow ? rowClues[li] : colClues[li], bits);
+          if (!f) { bad = true; break; }
+          for (let i = 0; i < n; i++) if (g[at(i)] === -1 && f[i] !== 2) { g[at(i)] = f[i]; changed = true; }
+        }
+      }
+    }
+    if (bad) return null;
+    const open = [];
+    for (let i = 0; i < g.length; i++) if (g[i] === -1) open.push(i);
+    if (!open.length) return sol;
+    // Flip a few of the undecided cells (more when many remain).
+    const flips = Math.max(1, Math.min(40, Math.floor(open.length / 6)));
+    for (let k = 0; k < flips; k++) { const i = open[arng.int(0, open.length - 1)]; sol[i] = sol[i] ? 0 : 1; }
+  }
+  return null;
+}
+
 export function generatePuzzle({ seed, rows, cols, density = 0.62, maxTries = 40 }) {
   const rng = new Rng(seed, 'content');
+  if (rows > 15 || cols > 15) {
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      const attemptSeed = (seed + attempt * 7919) >>> 0;
+      const arng = new Rng(attemptSeed, 'content-attempt');
+      const sol0 = generatePicture(arng, rows, cols, density + (arng.float() - 0.5) * 0.1);
+      const sol = repairForLogic(arng, rows, cols, sol0);
+      if (sol && !validatePuzzle(rows, cols, sol, { logicSolved: true })) return { ok: true, seed: attemptSeed, rows, cols, solution: sol, difficulty: { score: rows * cols, depth: 0, guesses: 0, ratio: filledRatio(sol) } };
+    }
+  }
   for (let attempt = 0; attempt < maxTries; attempt++) {
     const attemptSeed = (seed + attempt * 7919) >>> 0;
     const arng = new Rng(attemptSeed, 'content-attempt');
@@ -255,6 +298,7 @@ export const PRACTICE_PRESETS = [
   { id: 'practice-steady', name: 'Steady', rows: 10, cols: 10, density: 0.6, note: 'The classic read' },
   { id: 'practice-bold', name: 'Bold', rows: 12, cols: 12, density: 0.64, note: 'Denser pictures' },
   { id: 'practice-peak', name: 'Peak', rows: 15, cols: 15, density: 0.66, note: 'Full-size mastery' },
+  { id: 'practice-grand', name: 'Grand', rows: 25, cols: 25, density: 0.62, note: 'A long picture, solved by logic alone — zoom in' },
 ];
 
 // ---------------------------------------------------------------------------
